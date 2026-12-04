@@ -320,10 +320,12 @@ function SalesTab() {
   const valOf = useCallback((r: StatRow): number =>
     measure === "net" ? r.net : measure === "gross" ? r.gross :
     measure === "qty" ? r.qty : measure === "invoices" ? r.invoices :
+    // árrés csak a beszerzési értékkel rendelkező sorokon (net_c), különben a költség nélküli
+    // sorok 100%-os árrésként torzítanának (SQL 44)
     measure === "margin_pct"
-      ? (r.cost != null && r.cost > 0 && r.net > 0
-          ? Math.round(((r.net - r.cost) / r.net) * 1000) / 10 : 0)
-      : r.cost != null && r.cost > 0 ? r.net - r.cost : 0, [measure]);
+      ? (r.cost != null && r.cost > 0 && r.net_c > 0
+          ? Math.round(((r.net_c - r.cost) / r.net_c) * 1000) / 10 : 0)
+      : r.cost != null && r.cost > 0 ? r.net_c - r.cost : 0, [measure]);
 
   const chartData = useMemo(() => {
     let arr = rows.map(r => ({ label: r.label, value: valOf(r) }));

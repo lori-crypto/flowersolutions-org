@@ -3,6 +3,8 @@ import { supabase } from "./supabaseClient";
 export type StatRow = {
   label: string; invoices: number; qty: number;
   net: number; gross: number; cost: number | null;
+  // valós nettó csak a beszerzési értékkel rendelkező sorokon — az árrés ebből számolandó (SQL 44)
+  net_c: number;
 };
 export type CompareRow = {
   week: string; client: string;
@@ -28,6 +30,7 @@ export async function statSales(p: {
     invoices: Number(r.invoices) || 0, qty: Number(r.qty) || 0,
     net: Number(r.net) || 0, gross: Number(r.gross) || 0,
     cost: r.cost == null ? null : Number(r.cost),
+    net_c: Number(r.net_c) || 0,
   }));
 }
 

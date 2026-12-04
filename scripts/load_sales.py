@@ -91,8 +91,26 @@ def main():
     months = sorted({r["anluna"] for r in all_rows})
     print(f"Összesen {len(all_rows)} sor, hónapok: {', '.join(months)}")
 
-    # idempotencia: érintett hónapok törlése
-    call(f"/rest/v1/sales_lines?source=eq.nexus_export&anluna=in.({','.join(months)})",
+    # Dupla-számolás elleni őr (2026-12-04): ha egy hónapot a napi szinkron (source=nexus_api) már
+    # betöltött, az export ugyanarra a hónapra MÁSODIK példányt adna (a törlés csak a nexus_export
+    # sorokat viszi). Ilyen hónapot nem töltünk; --force esetén a szinkron sorait is töröljük.
+    # Az adatok/archiv/ mappát szándékosan nem olvassuk: ott a már betöltött exportok vannak.
+    force = "--force" in sys.argv
+    api_months = []
+    for m in months:
+        req = urllib.request.Request(URL + f"/rest/v1/sales_lines?select=id&anluna=eq.{m}&source=eq.nexus_api", method="HEAD")
+        req.add_header("apikey", KEY); req.add_header("Authorization", "Bearer " + KEY)
+        req.add_header("Prefer", "count=exact"); req.add_header("Range", "0-0")
+        with urllib.request.urlopen(req, timeout=60) as r:
+            if int(r.headers["Content-Range"].split("/")[1]) > 0:
+                api_months.append(m)
+    if api_months and not force:
+        print(f"MEGÁLLOK: ezeket a hónapokat a napi szinkron már betöltötte: {', '.join(api_months)}.")
+        print("Vedd ki ezeket a sorokat a CSV-ből, vagy futtasd --force-szal (akkor a szinkron sorai törlődnek).")
+        return
+    # idempotencia: érintett hónapok törlése (--force esetén a szinkron sorai is)
+    src = "" if force else "source=eq.nexus_export&"
+    call(f"/rest/v1/sales_lines?{src}anluna=in.({','.join(months)})",
          method="DELETE")
     # kötegelt feltöltés
     B = 1000
