@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import { cronAuthOk } from "@/lib/cronAuth";
 
 // Éjszakai NEXUS → sales_lines szinkron.
 // A futó és az előző hónapot (anluna) teljesen újratölti az API-ból
@@ -58,11 +59,8 @@ function monthsToSync(): string[] {
 }
 
 export async function GET(req: NextRequest) {
-  // védelem: Vercel cron (CRON_SECRET) vagy kézi hívás ?secret=
-  const secret = clean(process.env.CRON_SECRET);
-  const auth = req.headers.get("authorization") ?? "";
-  const qs = req.nextUrl.searchParams.get("secret") ?? "";
-  if (!secret || (auth !== `Bearer ${secret}` && qs !== secret)) {
+  // védelem: CRON_SECRET az Authorization fejlécben (Vercel cron, pg_cron, kézi curl)
+  if (!cronAuthOk(req)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 

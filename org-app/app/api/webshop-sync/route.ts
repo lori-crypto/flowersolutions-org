@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import { cronAuthOk } from "@/lib/cronAuth";
 
 // Éjszakai webshop → org szinkron: előrendelés-sorok + szállítási ciklusok.
 // Teljes csere (kis adatmennyiség), a webshop Supabase-éből olvasva.
@@ -13,10 +14,7 @@ const one = <T,>(v: T | T[] | null | undefined): T | null =>
   Array.isArray(v) ? (v[0] ?? null) : (v ?? null);
 
 export async function GET(req: NextRequest) {
-  const secret = clean(process.env.CRON_SECRET);
-  const auth = req.headers.get("authorization") ?? "";
-  const qs = req.nextUrl.searchParams.get("secret") ?? "";
-  if (!secret || (auth !== `Bearer ${secret}` && qs !== secret)) {
+  if (!cronAuthOk(req)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 

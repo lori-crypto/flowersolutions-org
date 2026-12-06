@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import { cronAuthOk } from "@/lib/cronAuth";
 
 // NEXUS Casa in lei → cash_nexus_rev: a lerakat(ok) napi készpénz-bevétele.
 // Az incasari_plati naplóból szűrjük az egység nexus_cont kasszakódjára
@@ -17,10 +18,7 @@ const num = (v: unknown): number => {
 };
 
 export async function GET(req: NextRequest) {
-  const secret = clean(process.env.CRON_SECRET);
-  const auth = req.headers.get("authorization") ?? "";
-  const qs = req.nextUrl.searchParams.get("secret") ?? "";
-  if (!secret || (auth !== `Bearer ${secret}` && qs !== secret)) {
+  if (!cronAuthOk(req)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 

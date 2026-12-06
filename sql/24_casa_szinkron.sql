@@ -156,6 +156,7 @@ end $do$;
 
 select cron.schedule('sync-casa-2h', '40 */2 * * *', $$
   select net.http_get(
-    url := 'https://org.flowersolutions.ro/api/casa-sync?secret=IDE_A_CRON_SECRET',
+    url := 'https://org.flowersolutions.ro/api/casa-sync',
+    headers := '{"Authorization": "Bearer IDE_A_CRON_SECRET"}'::jsonb,
     timeout_milliseconds := 300000);
 $$);

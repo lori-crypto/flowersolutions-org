@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import { cronAuthOk } from "@/lib/cronAuth";
 
 // Telegram webhook a hőmérséklet-figyelő botnak.
 //  • „✅ Láttam" gomb → a riasztás nyugtázva, emlékeztető nem jön többet
@@ -122,13 +123,12 @@ export async function POST(req: NextRequest) {
 }
 
 // Egyszeri beállítás: a webhook regisztrálása a Telegramnál.
-//   https://org.flowersolutions.ro/api/homerseklet/telegram?setup=1&secret=<CRON_SECRET>
-const clean = (v?: string) => (v ?? "").trim().replace(/^["']+|["']+$/g, "");
+// A CRON_SECRET csak fejlécben megy (URL-ben nem), ezért böngészőből nem, parancssorból hívható:
+//   curl -H "Authorization: Bearer $CRON_SECRET" "https://org.flowersolutions.ro/api/homerseklet/telegram?setup=1"
 
 export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
-  const secret = clean(process.env.CRON_SECRET);
-  if (!secret || !same(sp.get("secret") ?? "", secret) || sp.get("setup") !== "1") {
+  if (!cronAuthOk(req) || sp.get("setup") !== "1") {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   const db = supabaseAdmin();

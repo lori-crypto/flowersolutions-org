@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import { cronAuthOk } from "@/lib/cronAuth";
 
 // NEXUS vevői rendelések (comenzi_clienti) szinkronja.
 // Alapból a futó + előző hónap; ?full=1 → teljes visszatöltés 2024-01-től;
@@ -53,10 +54,7 @@ function monthList(full: boolean, quick: boolean): string[] {
 }
 
 export async function GET(req: NextRequest) {
-  const secret = clean(process.env.CRON_SECRET);
-  const auth = req.headers.get("authorization") ?? "";
-  const qs = req.nextUrl.searchParams.get("secret") ?? "";
-  if (!secret || (auth !== `Bearer ${secret}` && qs !== secret)) {
+  if (!cronAuthOk(req)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   const db = supabaseAdmin();

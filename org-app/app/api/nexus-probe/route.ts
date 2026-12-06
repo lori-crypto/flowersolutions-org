@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import { cronAuthOk } from "@/lib/cronAuth";
 
 // Ideiglenes felderítő végpont: egy NEXUS nézet mezőinek megismerése.
-// CRON_SECRET védi; csak olvas, semmit nem ír.
+// CRON_SECRET védi (csak Authorization fejlécben); csak olvas, semmit nem ír.
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -9,9 +10,8 @@ export const dynamic = "force-dynamic";
 const clean = (v?: string) => (v ?? "").trim().replace(/^["']+|["']+$/g, "");
 
 export async function GET(req: NextRequest) {
-  const secret = clean(process.env.CRON_SECRET);
   const qs = req.nextUrl.searchParams;
-  if (!secret || qs.get("secret") !== secret) {
+  if (!cronAuthOk(req)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   const view = qs.get("view") || "comenzi_clienti";

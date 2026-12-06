@@ -5,6 +5,8 @@
 --
 -- FONTOS: futtatás ELŐTT cseréld ki az összes  IDE_A_CRON_SECRET  szöveget
 -- a CRON_SECRET értékére (Vercel → Project → Settings → Environment Variables).
+-- A titok az Authorization fejlécben megy, NEM az URL-ben (audit 2026-12-06, K4):
+-- a végpontok az URL-ben küldött ?secret= paramétert már nem fogadják el.
 --
 -- Időzítések UTC-ben (romániai idő = UTC+3 nyáron, UTC+2 télen):
 --   • 2 óránként: rendelések (futó hónap) + webshop + MAI számlák
@@ -30,28 +32,32 @@ end $do$;
 -- 2 óránként: NEXUS rendelések, csak a futó hónap (gyors)
 select cron.schedule('sync-orders-quick', '10 */2 * * *', $$
   select net.http_get(
-    url := 'https://org.flowersolutions.ro/api/orders-sync?quick=1&secret=IDE_A_CRON_SECRET',
+    url := 'https://org.flowersolutions.ro/api/orders-sync?quick=1',
+    headers := '{"Authorization": "Bearer IDE_A_CRON_SECRET"}'::jsonb,
     timeout_milliseconds := 120000);
 $$);
 
 -- 2 óránként: webshop előrendelések (kis adat, teljes csere)
 select cron.schedule('sync-webshop-2h', '20 */2 * * *', $$
   select net.http_get(
-    url := 'https://org.flowersolutions.ro/api/webshop-sync?secret=IDE_A_CRON_SECRET',
+    url := 'https://org.flowersolutions.ro/api/webshop-sync',
+    headers := '{"Authorization": "Bearer IDE_A_CRON_SECRET"}'::jsonb,
     timeout_milliseconds := 120000);
 $$);
 
 -- 2 óránként: a MAI nap számlázott eladásai (gyors)
 select cron.schedule('sync-sales-today', '30 */2 * * *', $$
   select net.http_get(
-    url := 'https://org.flowersolutions.ro/api/sales-sync?today=1&secret=IDE_A_CRON_SECRET',
+    url := 'https://org.flowersolutions.ro/api/sales-sync?today=1',
+    headers := '{"Authorization": "Bearer IDE_A_CRON_SECRET"}'::jsonb,
     timeout_milliseconds := 120000);
 $$);
 
 -- éjjel: rendelések teljes (futó + előző hónap) frissítése
 select cron.schedule('sync-orders-full', '50 0 * * *', $$
   select net.http_get(
-    url := 'https://org.flowersolutions.ro/api/orders-sync?secret=IDE_A_CRON_SECRET',
+    url := 'https://org.flowersolutions.ro/api/orders-sync',
+    headers := '{"Authorization": "Bearer IDE_A_CRON_SECRET"}'::jsonb,
     timeout_milliseconds := 300000);
 $$);
 
