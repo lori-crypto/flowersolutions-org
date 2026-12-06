@@ -31,16 +31,34 @@ export default function LoginPage() {
     e.preventDefault();
     setBusy(true); setErr(""); setOk("");
     try { localStorage.setItem(REMEMBER_KEY, remember ? "1" : "0"); } catch {}
-    // telefonszámmal is lehet: ilyenkor megkeressük a hozzá tartozó emailt
-    let loginEmail = email.trim();
+    const loginEmail = email.trim();
     if (!loginEmail.includes("@")) {
-      const { data: found } = await supabase.rpc("app_login_email_for_phone", { p_phone: loginEmail });
-      if (!found) { setBusy(false); setErr(t("login_error")); return; }
-      loginEmail = found as string;
+      // telefonszámmal is lehet: a szerver egy lépésben ellenőrzi a szám + jelszó párost,
+      // és kész munkamenetet ad vissza (az email címet nem adja ki) — /api/login-phone
+      let j: { access_token?: string; refresh_token?: string } | null = null;
+      let status = 0;
+      try {
+        const r = await fetch("/api/login-phone", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ phone: loginEmail, password }),
+        });
+        status = r.status;
+        j = await r.json().catch(() => null);
+      } catch { /* hálózati hiba: lent általános hibaüzenet */ }
+      if (status !== 200 || !j?.access_token || !j?.refresh_token) {
+        setBusy(false); setErr(t(status === 429 ? "login_rate" : "login_error")); return;
+      }
+      const { error } = await supabase.auth.setSession({
+        access_token: j.access_token, refresh_token: j.refresh_token,
+      });
+      setBusy(false);
+      if (error) { setErr(t("login_error")); return; }
+    } else {
+      const { error } = await supabase.auth.signInWithPassword({ email: loginEmail, password });
+      setBusy(false);
+      if (error) { setErr(t("login_error")); return; }
     }
-    const { error } = await supabase.auth.signInWithPassword({ email: loginEmail, password });
-    setBusy(false);
-    if (error) { setErr(t("login_error")); return; }
     const caps = await fetchMyCaps();
     router.replace(routeForCaps(caps) ?? "/tabla");
   }

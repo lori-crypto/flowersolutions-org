@@ -11,6 +11,7 @@ const DICT: Record<string, { hu: string; ro: string }> = {
   sign_in:          { hu: "Belépés", ro: "Intră" },
   signing_in:       { hu: "Belépés…", ro: "Se autentifică…" },
   login_error:      { hu: "Hibás email vagy jelszó.", ro: "Email sau parolă greșită." },
+  login_rate:       { hu: "Túl sok próbálkozás. Várj negyed órát, vagy lépj be az email címeddel.", ro: "Prea multe încercări. Așteaptă un sfert de oră sau intră cu adresa de email." },
   forgot:           { hu: "Elfelejtett jelszó", ro: "Am uitat parola" },
   remember_me:      { hu: "Maradjak bejelentkezve", ro: "Ține-mă autentificat" },
   show_pw:          { hu: "Jelszó megjelenítése", ro: "Afișează parola" },
