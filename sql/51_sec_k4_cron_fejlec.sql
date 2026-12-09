@@ -14,12 +14,11 @@
 --      futtasd le. A jelenlegi (régi) verzió a fejlécet is elfogadja, így a
 --      szinkron a váltás alatt végig működik. Ha a telepítés megelőzi ezt a
 --      fájlt, a 2 óránkénti szinkronok 401-et kapnak, amíg le nem fut.
---   2) Futtatás előtt az alábbi EGYETLEN helyen cseréld ki az
---      IDE_A_CRON_SECRET szöveget a CRON_SECRET értékére
---      (Vercel → Project → Settings → Environment Variables).
---      Ha a csere elmarad, a fájl hibával megáll, és semmit nem módosít.
---   3) A kitöltött fájlt NE mentsd el (se a gitbe, se a Supabase SQL Editor
---      mentett lekérdezései közé).
+--   2) Kézi titok-beírás NEM kell: a titkot a most élő jobok URL-jéből
+--      (?secret=...) veszi ki (a Vercelen érzékeny változóként nem
+--      olvasható, mérve 2026-12-09). Ha a jobok nem egyazon titkot
+--      használják, vagy nem találja, hibával megáll, és semmit nem módosít.
+--      Tartalék: ha mégis kézzel kell, a v_manual sorba írd be.
 -- MEGJEGYZÉS: a titok a cron.job tábla parancsszövegében továbbra is
 --     olvasható annak, aki az adatbázist adminként eléri (ez eddig is így
 --     volt). A fejléc a kérésnaplóból és az URL-ből veszi ki.
@@ -29,12 +28,26 @@
 
 do $do$
 declare
-  v_secret text := 'IDE_A_CRON_SECRET';   -- ← EZT az egy értéket cseréld ki
+  v_manual text := '';                    -- tartalék: csak ha az automatikus kinyerés nem megy
+  v_secret text;
+  v_n      int;
   v_base   text := 'https://org.flowersolutions.ro/api/';
   j record;
 begin
-  if v_secret like 'IDE\_A\_%' or length(v_secret) < 16 then
-    raise exception 'Előbb írd be a CRON_SECRET értékét a v_secret sorba (semmi nem változott).';
+  if v_manual <> '' then
+    v_secret := v_manual;
+  else
+    -- the secret the live jobs already send in the URL (?secret=...); all must agree
+    select count(distinct s), min(s) into v_n, v_secret
+      from (select substring(command from 'secret=([^&''"[:space:]]+)') as s
+              from cron.job where jobname like 'sync-%') x
+     where s is not null;
+    if v_n is distinct from 1 then
+      raise exception 'A sync-%% jobok URL-jéből nem egyértelmű a titok (% különböző érték). Semmi nem változott; írd be kézzel a v_manual sorba.', coalesce(v_n, 0);
+    end if;
+  end if;
+  if v_secret is null or length(v_secret) < 16 or v_secret like '%\%%' then
+    raise exception 'A titok hiányzik, túl rövid vagy URL-kódolt (semmi nem változott); írd be kézzel a v_manual sorba.';
   end if;
 
   for j in
