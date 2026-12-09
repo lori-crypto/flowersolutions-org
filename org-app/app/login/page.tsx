@@ -79,8 +79,9 @@ export default function LoginPage() {
         <h1>FS Org</h1>
         <div className="sub">Flower Solutions — {t("login_title")}</div>
         <label>{t("login_id")}</label>
-        <input type="email" value={email} onChange={e => setEmail(e.target.value)}
-               autoComplete="email" required />
+        {/* type="text": the field also takes a phone number; type="email" made the browser refuse it */}
+        <input type="text" inputMode="email" value={email} onChange={e => setEmail(e.target.value)}
+               autoComplete="username" autoCapitalize="none" spellCheck={false} required />
         <label>{t("password")}</label>
         <div className="pw-wrap">
           <input type={showPw ? "text" : "password"} value={password}
