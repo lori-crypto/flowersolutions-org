@@ -39,7 +39,9 @@ const csp = [
 ].join("; ");
 
 const securityHeaders = [
-  { key: "Content-Security-Policy", value: csp },
+  // Report-Only first (owner decision 2026-12-09): violations only show in the browser console,
+  // nothing is blocked. Switch the key to "Content-Security-Policy" after Friday's click-through.
+  { key: "Content-Security-Policy-Report-Only", value: csp },
   { key: "X-Frame-Options", value: "DENY" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "no-referrer" },
