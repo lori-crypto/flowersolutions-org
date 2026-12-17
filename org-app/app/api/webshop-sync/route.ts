@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { cronAuthOk } from "@/lib/cronAuth";
+import { readWebshopLines, type WsClient } from "@/lib/webshopSync";
 
 // Éjszakai webshop → org szinkron: előrendelés-sorok + szállítási ciklusok.
 // Teljes csere (kis adatmennyiség), a webshop Supabase-éből olvasva.
@@ -10,8 +11,6 @@ export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
 const clean = (v?: string) => (v ?? "").trim().replace(/^["']+|["']+$/g, "");
-const one = <T,>(v: T | T[] | null | undefined): T | null =>
-  Array.isArray(v) ? (v[0] ?? null) : (v ?? null);
 
 export async function GET(req: NextRequest) {
   if (!cronAuthOk(req)) {
@@ -34,52 +33,16 @@ export async function GET(req: NextRequest) {
     .map(c => String(c.delivery_date).slice(0, 10))))
     .map(d => ({ delivery_date: d }));
 
-  // 2) rendelés-sorok (lapozva)
-  type OrderRow = {
-    id: number;
-    work_points: { company: string | null; nexus_id_client: string | null } | { company: string | null; nexus_id_client: string | null }[] | null;
-    delivery_cycles: { delivery_date: string } | { delivery_date: string }[] | null;
-    order_items: { den_produs: string | null; quantity: number | null; unit_price: number | null;
-                   category: string | null; is_extra: boolean | null;
-                   products: { subcategory: string | null } | { subcategory: string | null }[] | null }[] | null;
-  };
-  const orders: OrderRow[] = [];
-  for (let off = 0; off < 100000; off += 1000) {
-    const { data, error } = await ws.from("orders")
-      .select("id, work_points(company, nexus_id_client), delivery_cycles(delivery_date)," +
-              "order_items(den_produs, quantity, unit_price, category, is_extra, products(subcategory))")
-      .order("id", { ascending: true }).range(off, off + 999);
-    if (error) return NextResponse.json({ error: "webshop rendelések: " + error.message }, { status: 502 });
-    orders.push(...((data as unknown as OrderRow[]) ?? []));
-    if (!data || data.length < 1000) break;
+  // 2) rendelés-sorok: TÉTEL-lapokban (lib/webshopSync.ts). A régi, rendelésenként beágyazott 1000-es lap
+  //    ~25 ezer tételt olvasott egy utasításban, és a webshop DB statement timeoutja megállította (74fa9b98).
+  //    Minden olvasás a törlés ELŐTT történik: ha egy lap elbukik, a régi org-adat érintetlen marad.
+  let read: Awaited<ReturnType<typeof readWebshopLines>>;
+  try {
+    read = await readWebshopLines(ws as unknown as WsClient, 1000);
+  } catch (e) {
+    return NextResponse.json({ error: "webshop rendelések: " + (e as Error).message }, { status: 502 });
   }
-
-  const rows: Record<string, unknown>[] = [];
-  for (const o of orders) {
-    const wp = one(o.work_points);
-    const dc = one(o.delivery_cycles);
-    const date = String(dc?.delivery_date ?? "").slice(0, 10);
-    if (!date) continue;
-    for (const it of o.order_items ?? []) {
-      const q = Number(it.quantity) || 0;
-      if (q <= 0) continue;
-      const price = Number(it.unit_price) || 0;
-      const prod = one(it.products);
-      rows.push({
-        order_id: o.id,
-        delivery_date: date,
-        company: (wp?.company ?? "").trim() || null,
-        nexus_id_client: wp?.nexus_id_client != null ? String(wp.nexus_id_client).trim() : null,
-        den_produs: (it.den_produs ?? "").trim() || null,
-        quantity: q,
-        unit_price: price,
-        value: Math.round(q * price * 100) / 100,
-        category: (it.category ?? "").trim() || null,
-        subcategory: (prod?.subcategory ?? "").trim() || null,
-        is_extra: !!it.is_extra,
-      });
-    }
-  }
+  const rows = read.rows;
 
   // 3) teljes csere
   const d1 = await db.from("webshop_cycles").delete().neq("delivery_date", "1900-01-01");
@@ -98,7 +61,9 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     ok: true,
     ciklusok: cycleRows.length,
-    rendelesek: orders.length,
+    rendelesek: read.orders,          // rendelések, amelyeknek van legalább egy átvett sora
+    tetelek: read.items,              // olvasott webshop-tételek (a 0 mennyiségűek is)
+    lapok: read.pages,
     sorok: rows.length,
   });
 }
