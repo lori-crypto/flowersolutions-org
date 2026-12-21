@@ -8,7 +8,8 @@ export type StatRow = {
 };
 export type CompareRow = {
   week: string; client: string;
-  order_ron: number; nexus_net: number; nexus_gross: number;
+  // webshop pre-order: gross (order_ron) and net (order_net, by the product's VAT rate; SQL 54)
+  order_ron: number; order_net: number; nexus_net: number; nexus_gross: number;
 };
 
 const fail = (e: { message?: string } | null) => { if (e) throw new Error(e.message || "DB hiba"); };
@@ -34,12 +35,14 @@ export async function statSales(p: {
   }));
 }
 
-export async function statCompare(from: string, to: string): Promise<CompareRow[]> {
-  const { data, error } = await supabase.rpc("app_stat_compare", { p_from: from, p_to: to });
+// wsOnly (SQL 54, H5): only the webshop clients' invoices
+export async function statCompare(from: string, to: string, wsOnly = false): Promise<CompareRow[]> {
+  const { data, error } = await supabase.rpc("app_stat_compare", { p_from: from, p_to: to, p_ws_only: wsOnly });
   fail(error);
   return ((data as CompareRow[]) ?? []).map(r => ({
     ...r,
     order_ron: Number(r.order_ron) || 0,
+    order_net: Number(r.order_net) || 0,
     nexus_net: Number(r.nexus_net) || 0,
     nexus_gross: Number(r.nexus_gross) || 0,
   }));
@@ -50,6 +53,9 @@ export type ProgressRow = {
   cur_from: string; cur_to: string;
   prev_from: string; prev_same_to: string; prev_full_to: string;
   cur: number; prev_same: number; prev_full: number;
+  // "orders" row (SQL 54): cur / prev_* are gross, these the net next to them; null on the other rows
+  cur_net: number | null; prev_net: number | null;
+  src: "webshop" | "nexus" | null;
 };
 
 export async function statProgress(): Promise<ProgressRow[]> {
@@ -60,6 +66,8 @@ export async function statProgress(): Promise<ProgressRow[]> {
     cur: Number(r.cur) || 0,
     prev_same: Number(r.prev_same) || 0,
     prev_full: Number(r.prev_full) || 0,
+    cur_net: r.cur_net == null ? null : Number(r.cur_net),
+    prev_net: r.prev_net == null ? null : Number(r.prev_net),
   }));
 }
 
@@ -81,20 +89,23 @@ export async function statProductSearch(q: string): Promise<string[]> {
   return ((data as { label: string }[]) ?? []).map(r => r.label);
 }
 
+// gross and net of every series (SQL 54); wsOnly (H5): only the webshop clients' invoices and last-year data
 export type CompareWeek = {
   week: string; week_end: string; is_future: boolean;
-  cur_order: number; cur_gross: number; cur_net: number;
-  ly_from: string; ly_to: string; ly_order: number; ly_gross: number;
+  cur_order: number; cur_order_net: number; cur_gross: number; cur_net: number;
+  ly_from: string; ly_to: string; ly_order: number; ly_order_net: number;
+  ly_gross: number; ly_net: number;
 };
 
-export async function statCompareWeeks(from: string, to: string): Promise<CompareWeek[]> {
-  const { data, error } = await supabase.rpc("app_stat_compare_weeks", { p_from: from, p_to: to });
+export async function statCompareWeeks(from: string, to: string, wsOnly = false): Promise<CompareWeek[]> {
+  const { data, error } = await supabase.rpc("app_stat_compare_weeks", { p_from: from, p_to: to, p_ws_only: wsOnly });
   fail(error);
   return ((data as CompareWeek[]) ?? []).map(r => ({
     ...r,
-    cur_order: Number(r.cur_order) || 0, cur_gross: Number(r.cur_gross) || 0,
-    cur_net: Number(r.cur_net) || 0, ly_order: Number(r.ly_order) || 0,
-    ly_gross: Number(r.ly_gross) || 0,
+    cur_order: Number(r.cur_order) || 0, cur_order_net: Number(r.cur_order_net) || 0,
+    cur_gross: Number(r.cur_gross) || 0, cur_net: Number(r.cur_net) || 0,
+    ly_order: Number(r.ly_order) || 0, ly_order_net: Number(r.ly_order_net) || 0,
+    ly_gross: Number(r.ly_gross) || 0, ly_net: Number(r.ly_net) || 0,
   }));
 }
 

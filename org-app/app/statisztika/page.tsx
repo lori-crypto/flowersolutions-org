@@ -43,6 +43,9 @@ const MEASURES = [
   { k: "margin", hu: "Árrés (RON)*", ro: "Marjă (RON)*" },
   { k: "margin_pct", hu: "Árrés %*", ro: "Marjă %*" },
 ];
+// H5 (SQL 54): the comparison starts on the webshop clients only, so ordered and invoiced cover the same clients
+const CMP_WS_ONLY_DEFAULT = true;
+
 const TYPES = [
   { k: "line", hu: "📈 Vonal", ro: "📈 Linie" },
   { k: "bar", hu: "📊 Oszlop", ro: "📊 Coloane" },
@@ -146,10 +149,6 @@ function ProgressTab() {
 
   const fd = (s: string) =>
     new Date(s + "T12:00:00").toLocaleDateString("hu-HU", { month: "short", day: "numeric" });
-  const addDays = (s: string, n: number) => {
-    const d = new Date(s + "T12:00:00"); d.setDate(d.getDate() + n);
-    return d.toISOString().slice(0, 10);
-  };
   const HK: Record<string, { icon: string; title: (r: ProgressRow) => string }> = {
     year: { icon: "🗓", title: r => r.cur_from.slice(0, 4) + ". " + t("prog_year") },
     month: {
@@ -158,7 +157,8 @@ function ProgressTab() {
     },
     week: {
       icon: "🚚",
-      title: r => t("prog_week") + " (" + fd(r.cur_from) + " – " + fd(addDays(r.prev_full_to, 364)) + ")",
+      // cur_to of the week row is this week's last day (SQL 54: the next main delivery day minus one)
+      title: r => t("prog_week") + " (" + fd(r.cur_from) + " – " + fd(r.cur_to) + ")",
     },
     orders: {
       icon: "📦",
@@ -179,6 +179,13 @@ function ProgressTab() {
             <div className="prog-card" key={r.k}>
               <div className="prog-title">{HK[r.k].icon} {HK[r.k].title(r)}</div>
               <div className="prog-big">{fmtMoney(r.cur)} <span>RON</span></div>
+              {r.k === "orders" && (
+                // pre-orders: gross is the main figure, net next to it (SQL 54)
+                <div className="muted" style={{ fontSize: 12.5, marginTop: -2 }}>
+                  {t("prog_gross")} · {t("prog_net")} <b>{fmtMoney(r.cur_net ?? 0)}</b> RON
+                  {r.src && <> · {t(r.src === "webshop" ? "prog_src_webshop" : "prog_src_nexus")}</>}
+                </div>
+              )}
 
               <div className="prog-vs">
                 {pctSame != null && (
@@ -188,7 +195,8 @@ function ProgressTab() {
                 )}
                 <span className="muted">
                   {r.k === "orders"
-                    ? <>{t("prog_vs_orders")} ({fd(r.prev_from)}): <b>{fmtMoney(r.prev_same)}</b></>
+                    ? <>{t("prog_vs_orders")} ({fd(r.prev_from)}{r.prev_same_to !== r.prev_from ? " – " + fd(r.prev_same_to) : ""}): <b>{fmtMoney(r.prev_same)}</b>
+                        {r.prev_net != null && <> · {t("prog_net")} {fmtMoney(r.prev_net)}</>}</>
                     : r.k === "week"
                     ? <>{t("prog_vs_week_full")} ({fd(r.prev_from)} – {fd(r.prev_same_to)}): <b>{fmtMoney(r.prev_same)}</b></>
                     : <>{t("prog_vs_same")} ({fd(r.prev_from)} – {fd(r.prev_same_to)}): <b>{fmtMoney(r.prev_same)}</b></>}
@@ -623,6 +631,7 @@ function CompareTab() {
   const [sInv, setSInv] = useState(true);
   const [sLyOrder, setSLyOrder] = useState(false);
   const [sLyInv, setSLyInv] = useState(false);
+  const [wsOnly, setWsOnly] = useState(CMP_WS_ONLY_DEFAULT);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
 
@@ -631,14 +640,14 @@ function CompareTab() {
       setLoading(true); setErr("");
       try {
         const [w, cr] = await Promise.all([
-          withAuthRetry(() => statCompareWeeks(from, to)),
-          withAuthRetry(() => statCompare(from, to)),
+          withAuthRetry(() => statCompareWeeks(from, to, wsOnly)),
+          withAuthRetry(() => statCompare(from, to, wsOnly)),
         ]);
         setWeeks(w); setClientRows(cr);
       } catch (e) { setErr((e as Error).message); }
       setLoading(false);
     })();
-  }, [from, to]);
+  }, [from, to, wsOnly]);
 
   const clientsByWeek = useMemo(() => {
     const m = new Map<string, CompareRow[]>();
@@ -667,6 +676,11 @@ function CompareTab() {
         <div><label>{t("f_to")}</label>
           <input type="date" value={to} min={from} onChange={e => setTo(e.target.value)} /></div>
         <button className="mini-btn" onClick={() => shift(28)}>›</button>
+        <label title={t("cmp_ws_only_hint")}
+               style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, alignSelf: "center", cursor: "pointer" }}>
+          <input type="checkbox" checked={wsOnly} onChange={e => setWsOnly(e.target.checked)} />
+          {t("cmp_ws_only")}
+        </label>
         <span className="muted" style={{ marginLeft: "auto", fontSize: 12, alignSelf: "center" }}>
           {loading ? t("loading") : `${weeks.length} ${t("stat_weeks")}`}
         </span>
@@ -704,7 +718,6 @@ function CompareTab() {
             {sLyOrder && <th style={{ textAlign: "right", color: "#4a8a63" }}>{t("cmp_ly_order")}</th>}
             <th style={{ textAlign: "right" }}>{t("cmp_gross_col")}</th>
             {sLyInv && <th style={{ textAlign: "right", color: "#6b76c9" }}>{t("cmp_ly_inv")}</th>}
-            <th style={{ textAlign: "right" }}>{t("cmp_net_col")}</th>
             <th style={{ textAlign: "right" }}>{t("cmp_diff_col")}</th>
             <th style={{ textAlign: "right" }}>%</th>
           </tr></thead>
@@ -723,15 +736,13 @@ function CompareTab() {
                       {t("cmp_ly_short")}: {fd(w.ly_from)} – {fd(w.ly_to)}</div>}
                   </td>
                   <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                    {w.cur_order ? fmtMoney(w.cur_order) : "—"}</td>
+                    {w.cur_order ? <GrossNet g={w.cur_order} n={w.cur_order_net} /> : "—"}</td>
                   {sLyOrder && <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#4a8a63" }}>
-                    {w.ly_order ? fmtMoney(w.ly_order) : "—"}</td>}
+                    {w.ly_order ? <GrossNet g={w.ly_order} n={w.ly_order_net} /> : "—"}</td>}
                   <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 600 }}>
-                    {w.is_future ? "—" : fmtMoney(w.cur_gross)}</td>
+                    {w.is_future ? "—" : <GrossNet g={w.cur_gross} n={w.cur_net} />}</td>
                   {sLyInv && <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#6b76c9" }}>
-                    {w.ly_gross ? fmtMoney(w.ly_gross) : "—"}</td>}
-                  <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--muted)" }}>
-                    {w.is_future ? "—" : fmtMoney(w.cur_net)}</td>
+                    {w.ly_gross ? <GrossNet g={w.ly_gross} n={w.ly_net} /> : "—"}</td>}
                   <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 700,
                                color: diff >= 0 ? "#1a4fbc" : "var(--empty)" }}>
                     {w.is_future ? "—" : (diff >= 0 ? "+" : "") + fmtMoney(diff)}
@@ -745,17 +756,19 @@ function CompareTab() {
                   </td>
                 </tr>,
                 opened && clients.length > 0 ? (
-                  <tr key={w.week + "-d"}><td colSpan={8} style={{ padding: 0, background: "#fafbfc" }}>
+                  <tr key={w.week + "-d"}><td colSpan={7} style={{ padding: 0, background: "#fafbfc" }}>
                     <table className="stat-table" style={{ margin: 0 }}>
                       <tbody>
                         {clients.sort((a, b) => b.nexus_gross - a.nexus_gross).map(c => {
                           const cd = c.nexus_gross - c.order_ron;
                           return (
                             <tr key={c.client}>
-                              <td style={{ paddingLeft: 34 }}>{c.client}</td>
-                              <td style={{ textAlign: "right" }}>{c.order_ron ? fmtMoney(c.order_ron) : "—"}</td>
-                              <td style={{ textAlign: "right", fontWeight: 600 }}>{c.nexus_gross ? fmtMoney(c.nexus_gross) : "—"}</td>
-                              <td style={{ textAlign: "right", color: "var(--muted)" }}>{c.nexus_net ? fmtMoney(c.nexus_net) : "—"}</td>
+                              <td style={{ paddingLeft: 34 }}>
+                                {c.client}
+                                {!c.order_ron && c.nexus_gross ? <span className="acct-tag" style={{ marginLeft: 6 }}>{t("cmp_inv_only")}</span> : null}
+                              </td>
+                              <td style={{ textAlign: "right" }}>{c.order_ron ? <GrossNet g={c.order_ron} n={c.order_net} /> : "—"}</td>
+                              <td style={{ textAlign: "right", fontWeight: 600 }}>{c.nexus_gross ? <GrossNet g={c.nexus_gross} n={c.nexus_net} /> : "—"}</td>
                               <td style={{ textAlign: "right", color: cd >= 0 ? "#1a4fbc" : "var(--empty)" }}>
                                 {cd >= 0 ? "+" : ""}{fmtMoney(cd)}
                               </td>
@@ -769,13 +782,24 @@ function CompareTab() {
               ];
             })}
             {weeks.length === 0 && !loading && (
-              <tr><td colSpan={8} className="muted" style={{ textAlign: "center", padding: 20 }}>{t("stat_no_data")}</td></tr>
+              <tr><td colSpan={7} className="muted" style={{ textAlign: "center", padding: 20 }}>{t("stat_no_data")}</td></tr>
             )}
           </tbody>
         </table>
         </div>
       </div>
     </div>
+  );
+}
+
+/* gross as the main figure, net smaller under it (SQL 54: every pre-order / invoice amount has both) */
+function GrossNet({ g, n }: { g: number; n: number }) {
+  const { t } = useI18n();
+  return (
+    <>
+      {fmtMoney(g)}
+      <div style={{ fontSize: 11, fontWeight: 400, color: "var(--muted)" }}>{t("cmp_net_short")} {fmtMoney(n)}</div>
+    </>
   );
 }
 
