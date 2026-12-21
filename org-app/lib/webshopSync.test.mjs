@@ -26,7 +26,7 @@ function fakeWs(items, { failAt = -1 } = {}) {
   };
 }
 const item = (id, o) => ({
-  id, order_id: o.order_id ?? 10, den_produs: o.den ?? " Rosa ", quantity: "q" in o ? o.q : 5, unit_price: o.p ?? 1.234, category: o.cat ?? "Flori",
+  id, order_id: o.order_id ?? 10, den_produs: o.den ?? " Rosa ", quantity: "q" in o ? o.q : 5, unit_price: o.p ?? 1.234, category: "cat" in o ? o.cat : "Flori",
   is_extra: o.extra ?? null, products: "products" in o ? o.products : { subcategory: " Trandafir " },
   orders: "orders" in o ? o.orders : { work_points: { company: " Shop A ", nexus_id_client: 42 }, delivery_cycles: { delivery_date: "2026-12-16T00:00:00" } },
 });
@@ -35,6 +35,7 @@ test("one line: same mapping as the old route (trim, string id, rounding, date c
   assert.deepEqual(toLine(item(1, {})), {
     order_id: 10, delivery_date: "2026-12-16", company: "Shop A", nexus_id_client: "42", den_produs: "Rosa",
     quantity: 5, unit_price: 1.234, value: 6.17, category: "Flori", subcategory: "Trandafir", is_extra: false,
+    cod_extern: null,
   });
 });
 
@@ -79,7 +80,20 @@ test("a failed page throws (the route then answers 502 before deleting anything)
   assert.doesNotMatch(s, /from\("orders"\)/, "no embedded-orders read left");
 });
 
-test("the item select embeds exactly the fields the old select read", () => {
-  for (const f of ["den_produs", "quantity", "unit_price", "category", "is_extra", "products(subcategory)", "work_points(company, nexus_id_client)", "delivery_cycles(delivery_date)"])
+test("the item select embeds the fields the old select read, plus the product's code and category (sql/54)", () => {
+  for (const f of ["den_produs", "quantity", "unit_price", "category", "is_extra", "products(subcategory, cod_extern, category)", "work_points(company, nexus_id_client)", "delivery_cycles(delivery_date)"])
     assert.ok(ITEM_SELECT.includes(f), f);
+});
+
+test("fc4f7230: the product's NEXUS code is carried (trimmed, numbers as text); no product -> null", () => {
+  assert.equal(toLine(item(1, { products: { subcategory: null, cod_extern: " 1017300974961 " } })).cod_extern, "1017300974961");
+  assert.equal(toLine(item(1, { products: [{ subcategory: null, cod_extern: 4711 }] })).cod_extern, "4711");
+  assert.equal(toLine(item(1, { products: { subcategory: null, cod_extern: "  " } })).cod_extern, null);
+  assert.equal(toLine(item(1, { products: null })).cod_extern, null);
+});
+
+test("fc4f7230: an item without category takes the product's category; its own category wins", () => {
+  assert.equal(toLine(item(1, { cat: null, products: { subcategory: null, category: " Cserepes növények " } })).category, "Cserepes növények");
+  assert.equal(toLine(item(1, { cat: "Vágott virág", products: { subcategory: null, category: "Cserepes növények" } })).category, "Vágott virág");
+  assert.equal(toLine(item(1, { cat: "", products: null })).category, null);
 });

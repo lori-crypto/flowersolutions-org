@@ -6,6 +6,9 @@
 // ITEMS are paged (keyset on order_items.id, `pageSize` per request), each with its order's shop and delivery date,
 // so one statement reads at most `pageSize` items however large the history gets.
 // The result is the same set of lines as before: every order line with quantity > 0 whose order has a delivery date.
+// Card fc4f7230 (sql/54): each line also carries the product's NEXUS code (cod_extern), so the statistics can take the
+// line's VAT rate from the product's invoices (the webshop price is gross); an item without its own category falls
+// back to the product's category (the VAT fallback is by category).
 
 export type WebshopLine = {
   order_id: number;
@@ -19,6 +22,7 @@ export type WebshopLine = {
   category: string | null;
   subcategory: string | null;
   is_extra: boolean;
+  cod_extern: string | null;
 };
 
 type One<T> = T | T[] | null | undefined;
@@ -28,12 +32,12 @@ type ItemRow = {
   id: number;
   order_id: number;
   den_produs: string | null; quantity: number | null; unit_price: number | null; category: string | null; is_extra: boolean | null;
-  products: One<{ subcategory: string | null }>;
+  products: One<{ subcategory: string | null; cod_extern?: string | number | null; category?: string | null }>;
   orders: One<{ work_points: One<{ company: string | null; nexus_id_client: string | number | null }>; delivery_cycles: One<{ delivery_date: string }> }>;
 };
 
 export const ITEM_SELECT =
-  "id, order_id, den_produs, quantity, unit_price, category, is_extra, products(subcategory)," +
+  "id, order_id, den_produs, quantity, unit_price, category, is_extra, products(subcategory, cod_extern, category)," +
   "orders(work_points(company, nexus_id_client), delivery_cycles(delivery_date))";
 
 /** One webshop line -> one org row; null when the old code skipped it too (quantity <= 0, no delivery date). */
@@ -56,9 +60,10 @@ export function toLine(it: ItemRow): WebshopLine | null {
     quantity: q,
     unit_price: price,
     value: Math.round(q * price * 100) / 100,
-    category: (it.category ?? "").trim() || null,
+    category: (it.category ?? "").trim() || (prod?.category ?? "").trim() || null,
     subcategory: (prod?.subcategory ?? "").trim() || null,
     is_extra: !!it.is_extra,
+    cod_extern: prod?.cod_extern != null ? String(prod.cod_extern).trim() || null : null,
   };
 }
 
