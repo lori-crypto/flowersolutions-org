@@ -10,7 +10,7 @@ import { readToolFile, toolSrcDoc } from "@/lib/toolFrame";
 type Open = { id: string; srcDoc: string | null; err: string };
 
 /** Tools attached to a post: self-contained HTML pages, opened in place by a button. */
-export default function PostTools({ postId }: { postId: string }) {
+export default function PostTools({ postId, editing }: { postId: string; editing: boolean }) {
   const { t, pick } = useI18n();
   const [tools, setTools] = useState<PostTool[]>([]);
   const [canEdit, setCanEdit] = useState(false);
@@ -19,6 +19,14 @@ export default function PostTools({ postId }: { postId: string }) {
   const [full, setFull] = useState(false);
   const [form, setForm] = useState<Partial<PostTool> | null>(null);
   const request = useRef(0); // only the latest opening may fill the frame
+
+  // Starting to edit the description closes the open tool: it would push the editor below the screen.
+  // It can be opened again while editing.
+  const [wasEditing, setWasEditing] = useState(editing);
+  if (editing !== wasEditing) {
+    setWasEditing(editing);
+    if (editing) { setOpen(null); setFull(false); }
+  }
 
   const reload = useCallback(async () => {
     try {
@@ -46,9 +54,10 @@ export default function PostTools({ postId }: { postId: string }) {
     setOpen({ id, srcDoc: null, err: "" });
     try {
       const html = await withAuthRetry(() => loadToolHtml(id));
-      if (mine === request.current) setOpen({ id, srcDoc: toolSrcDoc(html), err: "" });
+      // cur is null when editing closed the tool meanwhile: a late answer must not reopen it
+      if (mine === request.current) setOpen(cur => cur && { id, srcDoc: toolSrcDoc(html), err: "" });
     } catch (e) {
-      if (mine === request.current) setOpen({ id, srcDoc: null, err: (e as Error).message });
+      if (mine === request.current) setOpen(cur => cur && { id, srcDoc: null, err: (e as Error).message });
     }
   }
 

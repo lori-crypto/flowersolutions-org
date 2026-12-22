@@ -128,7 +128,7 @@ export default function PosztleirasDetailPage() {
         </div>
 
         {/* Munkaeszközök */}
-        <PostTools key={postId} postId={postId} />
+        <PostTools key={postId} postId={postId} editing={editing} />
 
         {editing ? (
           <div className="pd-editor">
