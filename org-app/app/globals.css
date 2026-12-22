@@ -333,7 +333,8 @@ body.editing .hint{display:block}
 .pd-preview{margin-top:16px; border-top:2px dashed var(--line); padding-top:8px}
 
 /* munkaeszközök a posztleírás oldalán */
-.pt-list{display:flex; flex-direction:column; gap:8px; margin-top:18px}
+.pt-list{display:flex; flex-direction:column; gap:8px; margin-top:12px}
+.pd-empty{padding:18px 20px}
 .pt-row{display:flex; align-items:stretch; gap:6px}
 .pt-row .admin-toggle{flex:1; min-width:0; font-weight:600}
 .pt-view{margin-top:6px; background:var(--card); border:1px solid var(--line); border-radius:12px;

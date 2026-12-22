@@ -127,6 +127,9 @@ export default function PosztleirasDetailPage() {
           </div>
         </div>
 
+        {/* Munkaeszközök */}
+        <PostTools key={postId} postId={postId} />
+
         {editing ? (
           <div className="pd-editor">
             <div className="fhint">{t("pd_md_hint")}</div>
@@ -150,11 +153,8 @@ export default function PosztleirasDetailPage() {
         ) : shown ? (
           <RichContent html={mdToHtml(content)} terms={data.terms} onTerm={setPopTerm} />
         ) : (
-          <div className="center-msg">{t("pd_not_written")}</div>
+          <div className="center-msg pd-empty">{t("pd_not_written")}</div>
         )}
-
-        {/* Munkaeszközök */}
-        <PostTools key={postId} postId={postId} />
 
         {/* Szószedet */}
         <div className="admin-box" style={{ padding: 0, marginTop: 18 }}>
