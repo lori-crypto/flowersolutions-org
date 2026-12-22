@@ -2,7 +2,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { withAuthRetry } from "@/lib/supabaseClient";
 import { useI18n } from "@/lib/i18n";
-import { PostTool, loadPostTools, loadToolHtml, saveTool, deleteTool } from "@/lib/posttools";
+import {
+  PostTool, ToolVersion, loadPostTools, loadToolHtml, loadToolVersions, restoreToolVersion, saveTool, deleteTool,
+} from "@/lib/posttools";
 import { readToolFile, toolSrcDoc } from "@/lib/toolFrame";
 
 type Open = { id: string; srcDoc: string | null; err: string };
@@ -130,6 +132,28 @@ function ToolForm({ init, postId, onClose, onSaved }: {
   const [html, setHtml] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [versions, setVersions] = useState<ToolVersion[]>([]);
+  const when = (iso: string) => new Date(iso).toLocaleString(lang === "ro" ? "ro-RO" : "hu-HU",
+    { timeZone: "Europe/Bucharest", dateStyle: "medium", timeStyle: "short" });
+
+  useEffect(() => {
+    const id = init.id;
+    if (!id) return;
+    let live = true;
+    withAuthRetry(() => loadToolVersions(id))
+      .then(v => { if (live) setVersions(v); })
+      .catch(e => { if (live) setErr((e as Error).message); });
+    return () => { live = false; };
+  }, [init.id]);
+
+  async function restore(v: ToolVersion) {
+    if (!confirm(`${t("pt_replaced")}: ${when(v.replaced_at)}\n\n${t("pt_restore_confirm")}`)) return;
+    setBusy(true); setErr("");
+    try {
+      await withAuthRetry(() => restoreToolVersion(v.id));
+      await onSaved(true);
+    } catch (e) { setErr((e as Error).message); setBusy(false); }
+  }
 
   async function pickFile(file: File | undefined) {
     setErr(""); setHtml(undefined);
@@ -167,9 +191,19 @@ function ToolForm({ init, postId, onClose, onSaved }: {
         {init.id && init.updated_at && (
           <div className="fhint">
             {t("pt_current")}: {Math.round((init.html_bytes ?? 0) / 1024)} KB · {
-              new Date(init.updated_at).toLocaleString(lang === "ro" ? "ro-RO" : "hu-HU",
-                { timeZone: "Europe/Bucharest", dateStyle: "medium", timeStyle: "short" })}
+              when(init.updated_at)}
           </div>
+        )}
+        {versions.length > 0 && (
+          <details className="pt-versions">
+            <summary>{t("pt_versions")} ({versions.length})</summary>
+            {versions.map(v => (
+              <div key={v.id} className="pt-version">
+                <span>{t("pt_replaced")}: {when(v.replaced_at)} · {Math.round(v.html_bytes / 1024)} KB</span>
+                <button className="mini-btn" disabled={busy} onClick={() => restore(v)}>{t("pt_restore")}</button>
+              </div>
+            ))}
+          </details>
         )}
         {err && <div className="err">{err}</div>}
         <div className="btns">

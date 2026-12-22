@@ -344,6 +344,9 @@ body.editing .hint{display:block}
 .pt-view.full{position:fixed; inset:0; z-index:90; margin:0; border:none; border-radius:0;
   padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 .pt-view.full .pt-frame{flex:1; height:auto; min-height:0}
+.pt-versions{margin-top:10px; font-size:13px}
+.pt-versions summary{cursor:pointer}
+.pt-version{display:flex; align-items:center; justify-content:space-between; gap:10px; padding:5px 0}
 
 /* ── statisztika ──────────────────────────────────────────── */
 .stat-wrap{width:100%; margin:0 auto; padding:12px 18px 60px; display:flex;

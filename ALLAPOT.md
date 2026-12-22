@@ -44,8 +44,13 @@ Utolsó frissítés: 2026-11-20
   a poszthoz csatolt önálló HTML-lap gombbal nyílik, teljes képernyőn is. Látja a betöltő,
   a delegált, a HR és a szerkesztő; feltölti, cseréli, törli a `posztleiras.szerkesztes` jogú
   (vagy admin). A lap elszigetelt keretben fut (`lib/toolFrame.ts`): nem éri el a
-  belépést, és semmit nem tölthet be kívülről. A lecserélt vagy törölt lap nem
+  belépést, és semmit nem tölthet be kívülről. A törölt lap nem
   állítható vissza (a napló csak a méretét és az md5-jét őrzi).
+- ⏳ **Munkaeszközök: korábbi változatok és gépi frissítés** (SQL 56, **futtatandó**, az 55 után,
+  a kód kiadása előtt): a lecserélt lap utolsó 5 változata megmarad, a szerkesztőablakból
+  visszatehető. A heti kontótérkép-frissítő (`~/DEV/CLOUDE/KONT-TERKEP`) az
+  `app_post_tool_push` függvénnyel cseréli a lapot: egy kulcs egyetlen eszközre jó, itt csak a
+  lenyomata van (`post_tool_push_keys`). Amíg ez a tábla üres, a gépi feltöltés ki van kapcsolva.
 - ✅ **Fali kijelző a printszerveren** (`kijelzo/`): a monitor (DP-1) bekapcsolva,
   a Firefox-kioszk 11-18 óta megszakítás nélkül fut, és az
   `org.flowersolutions.ro/kijelzo/szabadsag` címet mutatja. Az adat-végpont 200-zal

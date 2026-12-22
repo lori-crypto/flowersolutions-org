@@ -5,6 +5,9 @@ export type PostTool = {
   sort: number; html_bytes: number; updated_at: string;
 };
 
+// A page that has been replaced; the newest five are kept per tool (sql/56).
+export type ToolVersion = { id: string; html_bytes: number; replaced_at: string };
+
 const COLS = "id, post_id, title_hu, title_ro, sort, html_bytes, updated_at"; // never the html
 const fail = (e: { message?: string } | null) => { if (e) throw new Error(e.message || "DB hiba"); };
 
@@ -42,6 +45,20 @@ export async function saveTool(v: {
   const { error } = v.id
     ? await supabase.from("post_tools").update(row).eq("id", v.id).select("id").single()
     : await supabase.from("post_tools").insert({ ...row, post_id: v.post_id }).select("id").single();
+  fail(error);
+}
+
+// Empty while sql/56 has not been run yet.
+export async function loadToolVersions(toolId: string): Promise<ToolVersion[]> {
+  const { data, error } = await supabase.from("post_tool_versions")
+    .select("id, html_bytes, replaced_at").eq("tool_id", toolId).order("seq", { ascending: false });
+  if (error && ["PGRST205", "42P01"].includes(error.code)) return [];
+  fail(error);
+  return (data as ToolVersion[]) ?? [];
+}
+
+export async function restoreToolVersion(versionId: string) {
+  const { error } = await supabase.rpc("app_post_tool_restore", { p_version: versionId });
   fail(error);
 }
 
