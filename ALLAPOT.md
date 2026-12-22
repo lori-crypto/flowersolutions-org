@@ -40,7 +40,7 @@ Utolsó frissítés: 2026-11-20
   fut (`homerseklet_demo.sql`). Valódi eszköz bekötése után:
   `sql/homerseklet_demo_torles.sql`.
 - ⏳ **Posztleírások**: tábla + felület kész (SQL 08), de **0 leírás** van feltöltve.
-- ⏳ **Munkaeszközök a posztleírás oldalán** (SQL 55, **futtatandó**, a kód kiadása előtt):
+- ✅ **Munkaeszközök a posztleírás oldalán** (SQL 55, élesben 2026-12-22 óta):
   a poszthoz csatolt önálló HTML-lap gombbal nyílik, teljes képernyőn is. Látja a betöltő,
   a delegált, a HR és a szerkesztő; feltölti, cseréli, törli a `posztleiras.szerkesztes` jogú
   (vagy admin). A lap elszigetelt keretben fut (`lib/toolFrame.ts`): nem éri el a
