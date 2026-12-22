@@ -6,6 +6,7 @@ import { supabase, withAuthRetry, signOutAndGo } from "@/lib/supabaseClient";
 import { useI18n } from "@/lib/i18n";
 import { TopNav } from "@/lib/TopNav";
 import { mdToHtml } from "@/lib/md";
+import PostTools from "@/components/PostTools";
 import {
   loadPostDetail, saveDraft, publishDraft, upsertTerm, deleteTerm,
   PostDescription, GlossaryTerm, PostMeta,
@@ -151,6 +152,9 @@ export default function PosztleirasDetailPage() {
         ) : (
           <div className="center-msg">{t("pd_not_written")}</div>
         )}
+
+        {/* Munkaeszközök */}
+        <PostTools key={postId} postId={postId} />
 
         {/* Szószedet */}
         <div className="admin-box" style={{ padding: 0, marginTop: 18 }}>
