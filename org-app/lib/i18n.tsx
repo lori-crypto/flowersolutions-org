@@ -453,6 +453,7 @@ const DICT: Record<string, { hu: string; ro: string }> = {
   prog_beat:        { hu: "Tavalyi teljes túlszárnyalva!", ro: "Recordul de anul trecut depășit!" },
   prog_overrun:     { hu: "túlhaladás", ro: "depășire" },
   prog_orders:      { hu: "Előrendelések a köv. szállításra", ro: "Precomenzi pentru următoarea livrare" },
+  prog_no_next:     { hu: "Még nincs megnyitva a következő szállítási nap.", ro: "Următoarea zi de livrare nu este încă deschisă." },
   prog_gross:       { hu: "bruttó", ro: "brut" },
   prog_net:         { hu: "nettó", ro: "net" },
   prog_src_webshop: { hu: "forrás: webshop-előrendelések", ro: "sursa: precomenzi webshop" },

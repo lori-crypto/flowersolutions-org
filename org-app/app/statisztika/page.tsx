@@ -171,6 +171,13 @@ function ProgressTab() {
   return (
     <div className="stat-wrap">
       <div className="prog-grid">
+        {!sorted.some(r => r.k === "orders") && (
+          // no active delivery cycle ahead (from the day after a delivery until the next cycle opens)
+          <div className="prog-card">
+            <div className="prog-title">{HK.orders.icon} {t("prog_orders")}</div>
+            <div className="muted">{t("prog_no_next")}</div>
+          </div>
+        )}
         {sorted.map(r => {
           const pctSame = r.prev_same > 0 ? Math.round(((r.cur - r.prev_same) / r.prev_same) * 100) : null;
           const pctFull = r.prev_full > 0 ? Math.round((r.cur / r.prev_full) * 100) : null;

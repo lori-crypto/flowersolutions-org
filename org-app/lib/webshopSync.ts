@@ -9,6 +9,9 @@
 // Card fc4f7230 (sql/54): each line also carries the product's NEXUS code (cod_extern), so the statistics can take the
 // line's VAT rate from the product's invoices (the webshop price is gross); an item without its own category falls
 // back to the product's category (the VAT fallback is by category).
+// Card 5aaaca3c: only ACTIVE delivery cycles count, for the days and for the order lines alike. A cycle switched off in
+// the webshop (a prepared special list, 2027-02-25) was taken for the next main delivery day. The copy is a full
+// replacement, so a cycle switched off later disappears at the next run.
 
 export type WebshopLine = {
   order_id: number;
@@ -28,19 +31,26 @@ export type WebshopLine = {
 type One<T> = T | T[] | null | undefined;
 const one = <T,>(v: One<T>): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
 
+export type CycleRow = { delivery_date: string; active: boolean | null };
+
 type ItemRow = {
   id: number;
   order_id: number;
   den_produs: string | null; quantity: number | null; unit_price: number | null; category: string | null; is_extra: boolean | null;
   products: One<{ subcategory: string | null; cod_extern?: string | number | null; category?: string | null }>;
-  orders: One<{ work_points: One<{ company: string | null; nexus_id_client: string | number | null }>; delivery_cycles: One<{ delivery_date: string }> }>;
+  orders: One<{ work_points: One<{ company: string | null; nexus_id_client: string | number | null }>; delivery_cycles: One<CycleRow> }>;
 };
 
 export const ITEM_SELECT =
   "id, order_id, den_produs, quantity, unit_price, category, is_extra, products(subcategory, cod_extern, category)," +
-  "orders(work_points(company, nexus_id_client), delivery_cycles(delivery_date))";
+  "orders(work_points(company, nexus_id_client), delivery_cycles(delivery_date, active))";
 
-/** One webshop line -> one org row; null when the old code skipped it too (quantity <= 0, no delivery date). */
+/** The delivery days to copy: each day once, active cycles only. */
+export function activeDays(cycles: CycleRow[]): string[] {
+  return Array.from(new Set(cycles.filter((c) => c.active === true).map((c) => String(c.delivery_date).slice(0, 10)))).sort();
+}
+
+/** One webshop line -> one org row; null when it does not count (quantity <= 0, no delivery date, inactive cycle). */
 export function toLine(it: ItemRow): WebshopLine | null {
   const q = Number(it.quantity) || 0;
   if (q <= 0) return null;
@@ -48,7 +58,7 @@ export function toLine(it: ItemRow): WebshopLine | null {
   const wp = one(o?.work_points);
   const dc = one(o?.delivery_cycles);
   const date = String(dc?.delivery_date ?? "").slice(0, 10);
-  if (!date) return null;
+  if (!date || dc?.active !== true) return null;
   const price = Number(it.unit_price) || 0;
   const prod = one(it.products);
   return {

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { cronAuthOk } from "@/lib/cronAuth";
-import { readWebshopLines, type WsClient } from "@/lib/webshopSync";
+import { activeDays, readWebshopLines, type CycleRow, type WsClient } from "@/lib/webshopSync";
 
 // Éjszakai webshop → org szinkron: előrendelés-sorok + szállítási ciklusok.
 // Teljes csere (kis adatmennyiség), a webshop Supabase-éből olvasva.
@@ -25,13 +25,11 @@ export async function GET(req: NextRequest) {
   const ws = createClient(wsUrl, wsKey, { auth: { persistSession: false } });
   const db = supabaseAdmin();
 
-  // 1) szállítási ciklusok
+  // 1) szállítási ciklusok: csak az aktívak (5aaaca3c)
   const { data: cycles, error: ce } = await ws.from("delivery_cycles")
-    .select("delivery_date").order("delivery_date");
+    .select("delivery_date, active").order("delivery_date");
   if (ce) return NextResponse.json({ error: "webshop ciklusok: " + ce.message }, { status: 502 });
-  const cycleRows = Array.from(new Set((cycles ?? [])
-    .map(c => String(c.delivery_date).slice(0, 10))))
-    .map(d => ({ delivery_date: d }));
+  const cycleRows = activeDays((cycles ?? []) as CycleRow[]).map(d => ({ delivery_date: d }));
 
   // 2) rendelés-sorok: TÉTEL-lapokban (lib/webshopSync.ts). A régi, rendelésenként beágyazott 1000-es lap
   //    ~25 ezer tételt olvasott egy utasításban, és a webshop DB statement timeoutja megállította (74fa9b98).
@@ -61,6 +59,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     ok: true,
     ciklusok: cycleRows.length,
+    inaktiv_ciklusok: (cycles ?? []).filter(c => c.active !== true).length,
     rendelesek: read.orders,          // rendelések, amelyeknek van legalább egy átvett sora
     tetelek: read.items,              // olvasott webshop-tételek (a 0 mennyiségűek is)
     lapok: read.pages,
