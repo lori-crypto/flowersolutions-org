@@ -48,6 +48,9 @@ test("a credit note and a negative invoice are both a storno with negative amoun
   // a returned item on a normal invoice does not make it a storno
   assert.equal(ok(xml({ lines: line(1, "Chirie", "150") + line(2, "Retur", "-50") })).storno, false);
   assert.ok(Object.is(ok(xml({ root: "CreditNote", tax: xmlTax("0") })).vat, 0));
+  // a credit note written with minus signs gives money back twice over: read as it stands, but still a storno
+  const odd = ok(xml({ root: "CreditNote", net: "-100", gross: "-121" }));
+  assert.deepEqual([odd.storno, odd.net], [true, 100]);
 });
 const xmlTax = (v, cur = "RON") => `<cac:TaxTotal><cbc:TaxAmount currencyID="${cur}">${v}</cbc:TaxAmount></cac:TaxTotal>`;
 
@@ -92,6 +95,8 @@ test("what cannot be read says why, and nothing is guessed", () => {
   fails("%PDF-1.7", "malformed");
   fails(xml().slice(0, -5), "malformed");
   fails(xml().replace("</cbc:ID>", "</cbc:Id>"), "malformed");
+  fails(xml().replace("</Invoice>", ""), "malformed");
+  fails(xml().replace("<cbc:ID>", "<cbc:ID junk>"), "malformed");
   fails(xml() + "<a/>", "malformed");
   fails(xml({ id: "A & B" }), "malformed");
   fails(xml({ id: "&nbsp;1" }), "malformed");
