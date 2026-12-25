@@ -25,7 +25,7 @@ export type BookedInvoice = Omit<Invoice, "lines"> & {
 };
 
 // "text": this wording at this supplier; "supplier": everything else at this supplier;
-// "webshop_goods": the supplier's goods are imported in the webshop, no proposal here.
+// "webshop_goods": what this supplier sends is goods, except a wording that was booked elsewhere.
 export type Rule = {
   id: string; company: Company; supplierTaxId: string; active: boolean;
   trial?: boolean;            // made while trying the screen: counts only in a trial until a person makes it live
@@ -49,15 +49,18 @@ export type Reason =
   | "number_format"       // the series or the number does not fit in the NEXUS field
   | "vat_treatment"
   | "closed_month"
-  | "possible_duplicate";
+  | "possible_duplicate"
+  | "goods";              // not a question: goods for sale, no proposal needed
 
 export type LineProposal = {
   target: Target | null;
   source: "rule" | "history" | "tip" | null; // a tip is never green
   ruleId: string | null;
   reasons: Reason[];
+  goods: boolean;             // goods for sale: nothing to decide on this line, whatever the reasons say
 };
 export type Proposal = {
+  // webshop_goods: with the reason "goods" every line is goods; without it the webshop enters the supplier's invoices
   status: "green" | "yellow" | "already_in" | "webshop_goods" | "wrong_company";
   reasons: Reason[];          // invoice level
   lines: LineProposal[];
@@ -73,6 +76,8 @@ export const NEXUS_NUMBER_MAX = 20;
 const ENERGY = "6051";              // energy is billed for earlier periods too, at the rate of that period
 const ASSET = ["20", "21", "23"];
 const ADVANCE = "409";
+const GOODS = "371";
+const IMPORT_ROUNDING = "DIFERENTE CALCUL ZECIMALE IMPORT EFACTURA"; // a line NEXUS adds by itself, never on the supplier's invoice
 
 // ── Normalising ──────────────────────────────────────────────
 
@@ -94,6 +99,7 @@ export function normTaxId(id: string): string {
 }
 
 const normAccount = (a: string) => a.replace(/\s/g, "");
+export const isGoods = (account: string) => normAccount(account).startsWith(GOODS);
 const normNumber = (i: { series: string; number: string }) => plain(i.series + i.number).replace(/[^A-Z0-9]/g, "");
 const digits = (n: string) => n.replace(/\D/g, "").replace(/^0+/, "");
 const dayNo = (d: string) => Date.parse(d.slice(0, 10) + "T00:00:00Z") / 86400000;
@@ -190,6 +196,10 @@ function unanimous(list: Booking[]): Booking | null {
   return new Set(list.map(b => b.invoiceId)).size >= MIN_INVOICES ? list[list.length - 1] : null;
 }
 
+/** Always booked as goods, on at least 3 different invoices; which product it was does not matter. */
+const alwaysGoods = (list: Booking[]) =>
+  list.every(b => isGoods(b.target.account)) && new Set(list.map(b => b.invoiceId)).size >= MIN_INVOICES;
+
 // ── Proposal ─────────────────────────────────────────────────
 
 export type Context = {
@@ -220,11 +230,14 @@ export function propose(inv: Invoice, ctx: Context): Proposal {
   const twins = findTwins(inv, ctx.history.seen(supplier));
   if (twins.similar.length) reasons.push("possible_duplicate");
 
+  const webshop = ctx.history.goesToWebshop(supplier), allGoods = lines.length > 0 && lines.every(l => l.goods);
+  if (allGoods && !webshop) reasons.push("goods");
+
   const status: Proposal["status"] =
     ctx.ownTaxId && inv.buyerTaxId !== undefined && normTaxId(inv.buyerTaxId) !== normTaxId(ctx.ownTaxId) ? "wrong_company"
     : twins.exact.length ? "already_in"
-    : rules.some(r => r.kind === "webshop_goods") || ctx.history.goesToWebshop(supplier) ? "webshop_goods"
-    : reasons.length || !lines.length || lines.some(l => l.reasons.length) ? "yellow"
+    : webshop || allGoods ? "webshop_goods"
+    : reasons.length || !lines.length || lines.some(l => !l.goods && l.reasons.length) ? "yellow"
     : "green";
   return { status, reasons, lines, matches: twins.exact.length ? twins.exact : twins.similar };
 }
@@ -233,7 +246,7 @@ function proposeLine(l: InvoiceLine, supplier: string, rules: Rule[], isNew: boo
   const text = normText(l.text);
   const keys = lineKeys(supplier, l);
   const reasons: Reason[] = [];
-  let out: Omit<LineProposal, "reasons">;
+  let out: Omit<LineProposal, "reasons" | "goods">;
   let expected: VatTreatment | undefined;
 
   const exact = rules.find(r => r.kind === "text" && r.target && text !== "" && normText(r.text ?? "") === text);
@@ -261,7 +274,17 @@ function proposeLine(l: InvoiceLine, supplier: string, rules: Rule[], isNew: boo
   if (ASSET.some(p => account.startsWith(p))) reasons.push("fixed_asset");
   if (account.startsWith(ADVANCE)) reasons.push("advance");
   if (expected && expected !== l.vatTreatment) reasons.push("vat_treatment");
-  return { ...out, reasons };
+  return { ...out, reasons, goods: goodsLine() };
+
+  /** Goods only when a rule or the earlier bookings leave no doubt: the wording first, then all the supplier ever sent. */
+  function goodsLine(): boolean {
+    if (exact?.target) return isGoods(exact.target.account);
+    const sameText = text ? history.bookings(keys[0]) : [];
+    if (text.startsWith(IMPORT_ROUNDING) || sameText.some(b => !isGoods(b.target.account))) return false;
+    if (rule?.target) return isGoods(rule.target.account);
+    return rules.some(r => r.kind === "webshop_goods") || alwaysGoods(sameText)
+      || alwaysGoods(history.bookings(`${supplier}|S`).filter(b => !normText(b.text).startsWith(IMPORT_ROUNDING)));
+  }
 }
 
 /** Old rates: a storno repeats the rate of the original; 19% passes on a wording that was always booked as energy. */

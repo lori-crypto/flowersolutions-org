@@ -50,3 +50,9 @@ test("a rule made in the trial counts, and what is stored of a line follows the 
   assert.ok(sameProposal(s, { ...s, reasons: ["total_mismatch"] }));
   for (const other of [{ green: true }, { source: "tip" }, { rule_id: null }, { product_id: "x" }, { account: "x" }, { reasons: [] }]) assert.ok(!sameProposal(s, { ...s, ...other }));
 });
+
+test("a goods line is stored with that one reason, never green", () => {
+  const line = { target: { productId: "P1", account: "371.01" }, source: "history", ruleId: null, reasons: ["new_supplier"], goods: true };
+  const s = storedLine({ status: "yellow", reasons: ["storno"], lines: [line], matches: [] }, line);
+  assert.deepEqual([s.green, s.reasons], [false, ["goods"]]);
+});

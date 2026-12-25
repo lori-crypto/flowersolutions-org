@@ -115,7 +115,9 @@ export async function POST(req: NextRequest) {
     const lineId = new Map(haveLines.map(l => [`${l.invoice_id}|${l.line_no}`, l.id]));
 
     const lineIds = haveLines.map(l => l.id);
+    const invoiceOf = new Map(haveLines.map(l => [l.id, l.invoice_id]));
     const decided = new Set((await byIds<{ line_id: string }>(lineIds, (part, a, b) => db.from("inv_decisions").select("line_id, id").in("line_id", part).order("id").range(a, b))).map(d => d.line_id));
+    const touched = new Set([...decided].map(id => invoiceOf.get(id))); // a person worked on it: it stays in sight
     const latest = new Map<string, StoredProposal>();
     for (const p of await byIds<StoredProposal & { line_id: string }>(lineIds, (part, a, b) =>
       db.from("inv_proposals").select("line_id, id, green, source, rule_id, product_id, account, reasons").in("line_id", part).order("id").range(a, b))) latest.set(p.line_id, p);
@@ -130,7 +132,7 @@ export async function POST(req: NextRequest) {
         if (!line_id || decided.has(line_id) || (old && sameProposal(old, now))) return;
         proposals.push({ line_id, ...now, product_name: now.product_id ? names.get(now.product_id) ?? null : null, similar_to: similar[k] });
       });
-      if (inv.status !== p.status) {
+      if (inv.status !== p.status && !(p.reasons.includes("goods") && touched.has(inv.id))) {
         const { error } = await db.from("inv_invoices").update({ status: p.status, reasons: p.reasons }).eq("id", inv.id).neq("status", "decided");
         if (error) throw new Error("inv_invoices: " + error.message);
         updated++;

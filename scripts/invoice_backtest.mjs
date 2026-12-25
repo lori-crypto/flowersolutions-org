@@ -14,7 +14,7 @@ if (!dir) throw new Error("usage: node scripts/invoice_backtest.mjs <dir>");
 // Measured by the plan's own script on the download of 2026-12-24.
 const PLAN = { invoices: 1954, green: 380, wrongAccount: 3, wrongProduct: 6 };
 // Guards of plan point 4 that the plan's measurement did not contain yet.
-const LATER = new Set(["advance", "total_mismatch", "unknown_vat", "vat_treatment", "number_format", "possible_duplicate"]);
+const LATER = new Set(["advance", "total_mismatch", "unknown_vat", "vat_treatment", "number_format", "possible_duplicate", "goods"]);
 
 const read = (co, kind) => readdirSync(join(dir, co)).filter(f => f.startsWith(kind) && f.endsWith(".json")).sort()
   .flatMap(f => JSON.parse(readFileSync(join(dir, co, f), "utf8")));
@@ -25,15 +25,16 @@ const counter = () => ({ invoices: 0, green: 0, wrongAccount: 0, wrongProduct: 0
 const total = { plan: counter(), all: counter() };
 const blocked = {}, why = {};
 
-function count(c, green, inv, p) {
+function count(c, green, inv, p, goodsOff) {
   c.invoices++;
   c.lines += inv.lines.length;
   c.greenLines += green.lines.filter(Boolean).length;
   if (!green.invoice) return;
   c.green++;
   const real = inv.lines.map(l => ({ productId: l.productId, account: l.account.replace(/\s/g, "") }));
-  if (p.lines.some((l, i) => l.target.account !== real[i].account)) c.wrongAccount++;
-  else if (p.lines.some((l, i) => l.target.productId !== real[i].productId)) c.wrongProduct++;
+  const asked = (l, i) => !goodsOff || !p.lines[i].goods; // a goods line proposes nothing
+  if (p.lines.some((l, i) => asked(l, i) && l.target.account !== real[i].account)) c.wrongAccount++;
+  else if (p.lines.some((l, i) => asked(l, i) && l.target.productId !== real[i].productId)) c.wrongProduct++;
 }
 
 for (const co of ["fs", "mag"]) {
@@ -50,9 +51,9 @@ for (const co of ["fs", "mag"]) {
         const planGreen = { invoice: planLines.every(Boolean), lines: planLines };
         const allGreen = {
           invoice: p.status === "green",
-          lines: p.lines.map(l => p.status !== "already_in" && p.status !== "webshop_goods" && !p.reasons.length && !l.reasons.length),
+          lines: p.lines.map(l => p.status !== "already_in" && p.status !== "webshop_goods" && !p.reasons.length && !l.goods && !l.reasons.length),
         };
-        for (const c of [part, total]) { count(c.plan, planGreen, inv, p); count(c.all, allGreen, inv, p); }
+        for (const c of [part, total]) { count(c.plan, planGreen, inv, p, false); count(c.all, allGreen, inv, p, true); }
         const reasons = new Set([...p.reasons, ...p.lines.flatMap(l => l.reasons), ...(p.status === "already_in" ? ["already_in"] : []), ...(p.status === "webshop_goods" ? ["webshop_goods"] : [])]);
         for (const r of reasons) why[r] = (why[r] ?? 0) + 1;
         if (planGreen.invoice && !allGreen.invoice) for (const r of reasons) blocked[r] = (blocked[r] ?? 0) + 1;

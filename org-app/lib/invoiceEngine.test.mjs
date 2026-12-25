@@ -35,7 +35,7 @@ const allReasons = p => [...p.reasons, ...p.lines.flatMap(l => l.reasons)];
 test("three earlier invoices booked the same way make it green", () => {
   const p = propose(invoice([["CHIRIE aprilie 2026", 100]]), { history: threeRents() });
   assert.equal(p.status, "green");
-  assert.deepEqual(p.lines[0], { target: RENT, source: "history", ruleId: null, reasons: [] });
+  assert.deepEqual(p.lines[0], { target: RENT, source: "history", ruleId: null, reasons: [], goods: false });
 });
 
 test("the wording ignores case, accents, punctuation, numbers and month names", () => {
@@ -57,7 +57,7 @@ test("guard: new supplier, fewer than 3 earlier invoices", () => {
   const h = history(invoice([["Chirie", 101, RENT]]), invoice([["Chirie", 102, RENT]]));
   const p = propose(invoice([["Chirie", 100]]), { history: h });
   assert.equal(p.status, "yellow");
-  assert.deepEqual(p.lines[0], { target: RENT, source: "tip", ruleId: null, reasons: ["new_supplier"] });
+  assert.deepEqual(p.lines[0], { target: RENT, source: "tip", ruleId: null, reasons: ["new_supplier"], goods: false });
 });
 
 test("three lines of one invoice are not three invoices", () => {
@@ -182,7 +182,7 @@ test("a rule decides where the past cannot, already on the second invoice", () =
   const h = history(invoice([["Chirie", 100, FUEL]]));
   const p = propose(invoice([["Chirie mai", 100]]), { history: h, rules: [rule()] });
   assert.equal(p.status, "green");
-  assert.deepEqual(p.lines[0], { target: RENT, source: "rule", ruleId: "R1", reasons: [] });
+  assert.deepEqual(p.lines[0], { target: RENT, source: "rule", ruleId: "R1", reasons: [], goods: false });
 });
 
 test("a rule works only while active, at its own company and supplier", () => {
@@ -284,4 +284,51 @@ test("similar bookings: the three latest invoices, and every product the wording
   // no such wording: the supplier's bookings at the same rate are shown, but the wording itself has no past
   const other = h.similar({ company: "fs", supplierTaxId: "111" }, invoice([["Altceva", 100]]).lines[0]);
   assert.deepEqual([other.latest.length, other.textTargets.length], [3, 0]);
+});
+
+// ── Goods (371): not a question ──────────────────────────────
+const FLOWER = { productId: "P-ROSE", account: "371.01" }, VASE = { productId: "P-VASE", account: "371 .02" }, FREIGHT = { productId: "P-TR", account: "624" };
+const goodsHistory = (...extra) => history(invoice([["", 101, FLOWER]]), invoice([["", 102, VASE], ["Trandafiri", 5, FLOWER]]), invoice([["", 103, FLOWER]]), ...extra);
+const goodsOf = (lines, ctx, over) => { const p = propose(invoice(lines, over), ctx); return [p.status, p.lines.map(l => l.goods), p.reasons.includes("goods")]; };
+
+test("a supplier always booked on 371, whatever the product: the whole invoice is goods, a storno too", () => {
+  assert.deepEqual(goodsOf([["", 100], ["Lalele", 20]], { history: goodsHistory() }), ["webshop_goods", [true, true], true]);
+  assert.deepEqual(goodsOf([["", -100]], { history: goodsHistory() }), ["webshop_goods", [true], true]);
+});
+test("goods stay a question at a new supplier and at one that was booked elsewhere too", () => {
+  assert.equal(goodsOf([["", 100]], { history: history(invoice([["", 101, FLOWER]]), invoice([["", 102, FLOWER]])) })[0], "yellow");
+  assert.deepEqual(goodsOf([["", 100]], { history: goodsHistory(invoice([["", 30, RENT]])) }), ["yellow", [false], false]);
+  assert.equal(goodsOf([["", 100]], { history: goodsHistory() }, { company: "mag" })[0], "yellow");
+});
+test("the rounding line of the NEXUS import does not spoil the supplier, and is not goods itself", () => {
+  const rounding = "Diferente calcul zecimale import eFactura din SPV";
+  const h = goodsHistory(invoice([["", 50, FLOWER], [rounding, 0.01, { productId: "P-R", account: "473.01" }]]));
+  assert.deepEqual(goodsOf([["", 100]], { history: h }), ["webshop_goods", [true], true]);
+  assert.deepEqual(goodsOf([["", 100], [rounding, 0.01]], { history: goodsHistory() }), ["yellow", [true, false], false]);
+});
+test("mixed invoice: the wording decides, and only the other lines count", () => {
+  const h = history(...[1, 2, 3].map(n => invoice([["Trandafiri", 100 + n, FLOWER], ["Transport", 20 + n, FREIGHT]])));
+  assert.deepEqual(goodsOf([["Trandafiri", 101.5], ["Transport", 21.5]], { history: h }), ["green", [true, false], false]);
+  assert.deepEqual(goodsOf([["Trandafiri", 101.5], ["Ambalaj", 21.5]], { history: h }), ["yellow", [true, false], false]);
+  // roses always went to 371, but to several products: no question for a goods line
+  h.add(invoice([["Trandafiri", 90, VASE]], { date: "2025-12-20" }));
+  assert.deepEqual(goodsOf([["Trandafiri", 101.5], ["Transport", 21.5]], { history: h })[0], "green");
+  assert.equal(goodsOf([["Transport", 21.5]], { history: h })[1][0], false);
+});
+test("rules: 371 for a wording or a supplier is goods, another account is not, and a wording booked elsewhere stays out", () => {
+  const goods = rule({ kind: "webshop_goods", text: undefined, target: undefined }), h = threeRents();
+  assert.deepEqual(goodsOf([["Trandafiri", 60], ["Chirie", 40]], { history: h, rules: [goods] }), ["green", [true, false], false]);
+  assert.equal(goodsOf([["", 100]], { history: goodsHistory(invoice([["", 30, RENT]])), rules: [goods] })[0], "webshop_goods");
+  assert.equal(goodsOf([["Lalele", 100]], { history: h, rules: [rule({ text: "Lalele", target: FLOWER })] })[0], "webshop_goods");
+  assert.equal(goodsOf([["Lalele", 100]], { history: h, rules: [rule({ kind: "supplier", text: undefined, target: FLOWER })] })[0], "webshop_goods");
+  assert.equal(goodsOf([["Trandafiri", 100]], { history: goodsHistory(), rules: [rule({ text: "Trandafiri", target: RENT })] })[1][0], false);
+  assert.equal(goodsOf([["Lalele", 100]], { history: goodsHistory(), rules: [goods, rule({ kind: "supplier", text: undefined, target: RENT })] })[1][0], false);
+  assert.equal(goodsOf([["Lalele", 100]], { history: goodsHistory(), rules: [{ ...goods, active: false }, { ...rule({ target: RENT }), text: "Lalele", active: false }] })[0], "webshop_goods");
+});
+test("webshop suppliers keep their own mark, and an invoice that is already in stays that", () => {
+  const h = new History();
+  for (let n = 0; n < WEBSHOP_RUN; n++) h.add(invoice([["Rosa", 50 + n, FLOWER]], { viaWebshop: true, date: `2025-1${n % 3}-0${1 + (n % 9)}` }));
+  assert.deepEqual(goodsOf([["Rosa", 55.5]], { history: h }), ["webshop_goods", [true], false]);
+  const inv = invoice([["", 77, FLOWER]]), g = goodsHistory(); g.add(inv);
+  assert.equal(propose(inv, { history: g }).status, "already_in");
 });

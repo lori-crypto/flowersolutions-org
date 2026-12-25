@@ -29,9 +29,9 @@ export function planTrial(booked: NexusInvoice[], month: string, rules: Rule[]):
   return out;
 }
 
-/** A line is green only when its invoice has no open question either. */
+/** A line is green only when its invoice has no open question either. A goods line is no question: its one reason says so. */
 export function storedLine(p: Proposal, l: LineProposal): StoredProposal {
-  const reasons = [...p.reasons, ...l.reasons];
+  const reasons = l.goods ? ["goods"] : [...p.reasons, ...l.reasons];
   const open = p.status === "green" || p.status === "yellow"; // already in, webshop goods, other company: nothing to propose
   return {
     green: open && !reasons.length && !!l.target && (l.source === "rule" || l.source === "history"),
