@@ -240,7 +240,7 @@ function Finder({ company, canText, start, busy, onSave, onClose }: {
   const ready = !!pick && /^[\d.]{3,17}$/.test(pick.account);
   return (
     <div className="inv-find">
-      <input autoFocus value={q} placeholder={t("inv_find")} aria-label={t("inv_find")} onChange={e => setQ(e.target.value)} />
+      <input autoFocus value={q} placeholder={t("inv_find")} aria-label={t("inv_find")} onChange={e => { setQ(e.target.value); setPick(null); }} />
       {err && <div className="inv-msg bad">{err}</div>}
       {q.trim().length >= 2 && hits && (hits.length
         ? <ul className="inv-hits">{hits.map(h => (
