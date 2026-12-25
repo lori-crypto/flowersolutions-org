@@ -1,6 +1,6 @@
 // The trial (card 56928d9c, plan point 4): old, already booked invoices are proposed again as if they had just
 // arrived. The engine sees only what was entered before each of them. Pure code, the server route stores the result.
-import { History, propose, type LineProposal, type Proposal, type Rule, type Similar } from "./invoiceEngine.ts";
+import { History, propose, type BookedInvoice, type LineProposal, type Proposal, type Rule, type Similar } from "./invoiceEngine.ts";
 import type { NexusInvoice } from "./invoiceNexus.ts";
 
 export type TrialInvoice = {
@@ -10,6 +10,12 @@ export type TrialInvoice = {
 };
 /** A stored proposal as the comparison needs it. */
 export type StoredProposal = { green: boolean; source: string | null; rule_id: string | null; product_id: string | null; account: string | null; reasons: string[] };
+
+/** How the line was really booked. Only the trial has it, and only for the screen: it is added after the engine is done. */
+export type Booked = { product_id: string; product_name: string; account: string };
+export const bookedAs = (l: BookedInvoice["lines"][number]): Booked => ({ product_id: l.productId, product_name: l.productName ?? "", account: l.account });
+export const sameBooked = (a: Booked | null | undefined, b: Booked) =>
+  !!a && a.product_id === b.product_id && a.product_name === b.product_name && a.account === b.account;
 
 // NEXUS keeps rounded unit prices, so replayed totals may be off by up to 0.05
 const TOLERANCE = 0.05;

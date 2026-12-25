@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { bookedInvoices, productList } from "./invoiceNexus.ts";
-import { planTrial, storedLine, sameProposal } from "./invoiceTrial.ts";
+import { planTrial, storedLine, sameProposal, bookedAs, sameBooked } from "./invoiceTrial.ts";
 
 let n = 0;
 const head = (day, o = {}) => ({ id_document: `D${++n}`, id_extern: "", cif_furnizor: "RO 111", id_furnizor: 7, den_furnizor: " Furnizor SRL ", serie_document: "A", numar_document: String(n),
@@ -55,4 +55,15 @@ test("a goods line is stored with that one reason, never green", () => {
   const line = { target: { productId: "P1", account: "371.01" }, source: "history", ruleId: null, reasons: ["new_supplier"], goods: true };
   const s = storedLine({ status: "yellow", reasons: ["storno"], lines: [line], matches: [] }, line);
   assert.deepEqual([s.green, s.reasons], [false, ["goods"]]);
+});
+
+test("the real booking is for the screen only: it does not change what the engine says", () => {
+  const [heads, lines] = book("2026-01-05", "2026-02-05", "2026-03-05", "2026-04-05");
+  const as = o => planTrial(bookedInvoices("fs", heads, lines.map((l, k) => (k === 3 ? { ...l, ...o } : l))), "2026-04", [])[0];
+  const rent = as({}), goods = as({ id_produs: "P7", den_produs: "MARFA", cont_produs: "371 .01" });
+  assert.deepEqual([goods.proposal, goods.similar], [rent.proposal, rent.similar]);
+  assert.deepEqual(bookedAs(goods.booked.inv.lines[0]), { product_id: "P7", product_name: "MARFA", account: "371.01" });
+  const b = bookedAs(rent.booked.inv.lines[0]);
+  assert.ok(sameBooked({ ...b }, b));
+  for (const other of [undefined, null, { ...b, account: "x" }, { ...b, product_id: "x" }, { ...b, product_name: "x" }]) assert.ok(!sameBooked(other, b));
 });

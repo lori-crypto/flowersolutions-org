@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { nexusAccess, nexusRead } from "@/lib/nexusRead";
 import { bookedInvoices, productList, type NexusRow } from "@/lib/invoiceNexus";
-import { planTrial, storedLine, sameProposal, type StoredProposal } from "@/lib/invoiceTrial";
+import { planTrial, storedLine, sameProposal, bookedAs, sameBooked, type Booked, type StoredProposal } from "@/lib/invoiceTrial";
 import { normText, type Rule } from "@/lib/invoiceEngine";
 
 // Számla-javaslat PRÓBA (56928d9c): egy hónap régi, már könyvelt számláira újra javaslatot tesz.
@@ -118,20 +118,31 @@ export async function POST(req: NextRequest) {
     const invoiceOf = new Map(haveLines.map(l => [l.id, l.invoice_id]));
     const decided = new Set((await byIds<{ line_id: string }>(lineIds, (part, a, b) => db.from("inv_decisions").select("line_id, id").in("line_id", part).order("id").range(a, b))).map(d => d.line_id));
     const touched = new Set([...decided].map(id => invoiceOf.get(id))); // a person worked on it: it stays in sight
-    const latest = new Map<string, StoredProposal>();
-    for (const p of await byIds<StoredProposal & { line_id: string }>(lineIds, (part, a, b) =>
-      db.from("inv_proposals").select("line_id, id, green, source, rule_id, product_id, account, reasons").in("line_id", part).order("id").range(a, b))) latest.set(p.line_id, p);
+    type Stored = StoredProposal & { id: number; line_id: string; product_name: string | null; similar_to: { booked?: Booked } };
+    const latest = new Map<string, Stored>();
+    for (const p of await byIds<Stored>(lineIds, (part, a, b) =>
+      db.from("inv_proposals").select("line_id, id, green, source, rule_id, product_id, product_name, account, reasons, similar_to").in("line_id", part).order("id").range(a, b))) latest.set(p.line_id, p);
 
     const proposals: object[] = [];
     let updated = 0;
     for (const { booked: b, proposal: p, similar } of plan) {
       const inv = stored.get(b.inv.id)!;
-      if (inv.status === "decided" || inv.status === "rejected") continue;
+      const closed = inv.status === "decided" || inv.status === "rejected";
       p.lines.forEach((l, k) => {
         const line_id = lineId.get(`${inv.id}|${k + 1}`), now = storedLine(p, l), old = line_id ? latest.get(line_id) : undefined;
-        if (!line_id || decided.has(line_id) || (old && sameProposal(old, now))) return;
-        proposals.push({ line_id, ...now, product_name: now.product_id ? names.get(now.product_id) ?? null : null, similar_to: similar[k] });
+        if (!line_id) return;
+        const booked = bookedAs(b.inv.lines[k]), known = sameBooked(old?.similar_to.booked, booked);
+        if (closed || decided.has(line_id)) { // what the person saw stays, only the real booking is added to it
+          if (old && !known) proposals.push({
+            line_id, green: old.green, source: old.source, rule_id: old.rule_id, product_id: old.product_id, account: old.account, reasons: old.reasons,
+            product_name: old.product_name, similar_to: { ...old.similar_to, booked },
+          });
+          return;
+        }
+        if (old && known && sameProposal(old, now)) return;
+        proposals.push({ line_id, ...now, product_name: now.product_id ? names.get(now.product_id) ?? null : null, similar_to: { ...similar[k], booked } });
       });
+      if (closed) continue;
       if (inv.status !== p.status && !(p.reasons.includes("goods") && touched.has(inv.id))) {
         const { error } = await db.from("inv_invoices").update({ status: p.status, reasons: p.reasons }).eq("id", inv.id).neq("status", "decided");
         if (error) throw new Error("inv_invoices: " + error.message);
