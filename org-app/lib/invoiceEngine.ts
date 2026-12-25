@@ -1,0 +1,241 @@
+// Proposal engine for supplier invoices (card 56928d9c, plan points 2 and 4).
+// Pure code: no database, no NEXUS, no clock. It only says what it would book and why;
+// nothing here writes anywhere. Reasons are codes, the screen translates them.
+
+export type Company = "fs" | "mag";
+export type VatTreatment = "normal" | "reverse"; // reverse = taxare inversă
+export type Target = { productId: string; account: string };
+
+export type InvoiceLine = { text: string; net: number; vatRate: number; vatTreatment: VatTreatment };
+export type Invoice = {
+  company: Company;
+  supplierTaxId: string;
+  buyerTaxId?: string;        // unknown for replayed NEXUS invoices
+  series: string;
+  number: string;
+  date: string;               // YYYY-MM-DD
+  storno: boolean;
+  net: number; vat: number; gross: number;
+  lines: InvoiceLine[];
+};
+export type BookedInvoice = Omit<Invoice, "lines"> & { id: string; lines: (InvoiceLine & Target)[] };
+
+// "text": this wording at this supplier; "supplier": everything else at this supplier;
+// "webshop_goods": the supplier's goods are imported in the webshop, no proposal here.
+export type Rule = {
+  id: string; company: Company; supplierTaxId: string; active: boolean;
+  kind: "text" | "supplier" | "webshop_goods";
+  text?: string;
+  target?: Target;
+  vatTreatment?: VatTreatment;
+};
+
+export type Reason =
+  | "new_supplier"        // fewer than 3 earlier invoices
+  | "no_basis"            // known supplier, but nothing repeated often enough for this line
+  | "ambiguous"           // the same key went to more than one product or account
+  | "rule_conflict"       // supplier-wide rule against a wording that was always booked elsewhere
+  | "storno"
+  | "fixed_asset"
+  | "advance"
+  | "outlier"
+  | "total_mismatch"
+  | "unknown_vat"
+  | "vat_treatment"
+  | "closed_month"
+  | "possible_duplicate";
+
+export type LineProposal = {
+  target: Target | null;
+  source: "rule" | "history" | "tip" | null; // a tip is never green
+  ruleId: string | null;
+  reasons: Reason[];
+};
+export type Proposal = {
+  status: "green" | "yellow" | "already_in" | "webshop_goods" | "wrong_company";
+  reasons: Reason[];          // invoice level
+  lines: LineProposal[];
+  matches: string[];          // ids of booked invoices that made it already_in / possible_duplicate
+};
+
+export const MIN_INVOICES = 3;
+export const OUTLIER_FACTOR = 1.5;
+export const DUPLICATE_DAYS = 7;
+const ASSET = ["20", "21", "23"];
+const ADVANCE = "409";
+
+// ── Normalising ──────────────────────────────────────────────
+
+const plain = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toUpperCase();
+const MONTHS = new RegExp("\\b(" + [
+  "IANUARIE", "FEBRUARIE", "MARTIE", "APRILIE", "MAI", "IUNIE", "IULIE", "AUGUST", "SEPTEMBRIE",
+  "OCTOMBRIE", "NOIEMBRIE", "DECEMBRIE", "IAN", "FEB", "MAR", "APR", "IUN", "IUL", "AUG", "SEPT",
+  "SEP", "OCT", "NOI", "NOV", "DEC",
+].join("|") + ")\\b", "g");
+
+/** Rule key of a line text. Digits and month names go, otherwise every month looks like a new item. */
+export function normText(text: string): string {
+  return plain(text).replace(/\d+/g, " ").replace(MONTHS, " ").replace(/[^A-Z]+/g, " ").trim();
+}
+
+/** "RO 123" and "123" are the same supplier; other countries keep their prefix. */
+export function normTaxId(id: string): string {
+  return id.toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^RO(?=\d)/, "");
+}
+
+const normAccount = (a: string) => a.replace(/\s/g, "");
+const normNumber = (i: { series: string; number: string }) => plain(i.series + i.number).replace(/[^A-Z0-9]/g, "");
+const digits = (n: string) => n.replace(/\D/g, "").replace(/^0+/, "");
+const dayNo = (d: string) => Date.parse(d.slice(0, 10) + "T00:00:00Z") / 86400000;
+const near = (a: number, b: number, tolerance: number) => Math.abs(a - b) <= tolerance + 1e-6;
+
+/** Romanian rates by invoice date. Anything else, an old rate too, is a question. */
+export function vatRatesOn(date: string): number[] {
+  return date >= "2025-08-01" ? [0, 11, 21] : [0, 5, 9, 19];
+}
+
+// ── What has been booked so far ──────────────────────────────
+
+type Booking = { invoiceId: string; target: Target; vatTreatment: VatTreatment };
+type Seen = { id: string; full: string; digits: string; date: string; gross: number };
+
+const same = (a: Target, b: Target) => a.productId === b.productId && a.account === b.account;
+
+/** Remembers booked invoices per company and supplier. Add them in the order they were entered. */
+export class History {
+  private keys = new Map<string, Booking[]>();
+  private largest = new Map<string, number>();
+  private invoices = new Map<string, Seen[]>();
+
+  add(inv: BookedInvoice) {
+    const s = supplierKey(inv);
+    for (const l of inv.lines) {
+      const b: Booking = {
+        invoiceId: inv.id, vatTreatment: l.vatTreatment,
+        target: { productId: l.productId, account: normAccount(l.account) },
+      };
+      for (const k of lineKeys(s, l)) push(this.keys, k, b);
+    }
+    this.largest.set(s, Math.max(this.largest.get(s) ?? 0, Math.abs(inv.net)));
+    push(this.invoices, s, {
+      id: inv.id, full: normNumber(inv), digits: digits(inv.number), date: inv.date.slice(0, 10), gross: inv.gross,
+    });
+  }
+
+  bookings(key: string): Booking[] { return this.keys.get(key) ?? []; }
+  largestNet(supplier: string): number { return this.largest.get(supplier) ?? 0; }
+  seen(supplier: string): Seen[] { return this.invoices.get(supplier) ?? []; }
+}
+
+function push<T>(m: Map<string, T[]>, k: string, v: T) {
+  const a = m.get(k);
+  if (a) a.push(v); else m.set(k, [v]);
+}
+
+const supplierKey = (i: { company: Company; supplierTaxId: string }) => `${i.company}|${normTaxId(i.supplierTaxId)}`;
+
+/** From the most to the least specific: wording, VAT rate, supplier. */
+function lineKeys(supplier: string, l: InvoiceLine): string[] {
+  const t = normText(l.text);
+  return [...(t ? [`${supplier}|T|${t}`] : []), `${supplier}|V|${l.vatRate}`, `${supplier}|S`];
+}
+
+/** Always booked the same way, on at least 3 different invoices. */
+function unanimous(list: Booking[]): Booking | null {
+  if (!list.length || !list.every(b => same(b.target, list[0].target))) return null;
+  return new Set(list.map(b => b.invoiceId)).size >= MIN_INVOICES ? list[list.length - 1] : null;
+}
+
+// ── Proposal ─────────────────────────────────────────────────
+
+export type Context = {
+  history: History;
+  rules?: Rule[];
+  ownTaxId?: string;          // tax id of the company that must be the buyer
+  closedMonths?: string[];    // YYYY-MM
+  tolerance?: number;         // allowed difference in the totals, in the invoice currency
+};
+
+export function propose(inv: Invoice, ctx: Context): Proposal {
+  const supplier = supplierKey(inv);
+  const rules = (ctx.rules ?? []).filter(r => r.active && supplierKey(r) === supplier);
+  const isNew = ctx.history.seen(supplier).length < MIN_INVOICES;
+  const lines = inv.lines.map(l => proposeLine(l, supplier, rules, isNew, ctx.history));
+
+  const reasons: Reason[] = [];
+  if (inv.storno || inv.net < 0 || inv.gross < 0) reasons.push("storno");
+  else if (Math.abs(inv.net) > OUTLIER_FACTOR * ctx.history.largestNet(supplier)) reasons.push("outlier");
+  if (!totalsMatch(inv, ctx.tolerance ?? 0.01)) reasons.push("total_mismatch");
+  if (inv.lines.some(l => !vatRatesOn(inv.date).includes(l.vatRate))) reasons.push("unknown_vat");
+  if (ctx.closedMonths?.includes(inv.date.slice(0, 7))) reasons.push("closed_month");
+
+  const twins = findTwins(inv, ctx.history.seen(supplier));
+  if (twins.similar.length) reasons.push("possible_duplicate");
+
+  const status: Proposal["status"] =
+    ctx.ownTaxId && inv.buyerTaxId !== undefined && normTaxId(inv.buyerTaxId) !== normTaxId(ctx.ownTaxId) ? "wrong_company"
+    : twins.exact.length ? "already_in"
+    : rules.some(r => r.kind === "webshop_goods") ? "webshop_goods"
+    : reasons.length || !lines.length || lines.some(l => l.reasons.length) ? "yellow"
+    : "green";
+  return { status, reasons, lines, matches: twins.exact.length ? twins.exact : twins.similar };
+}
+
+function proposeLine(l: InvoiceLine, supplier: string, rules: Rule[], isNew: boolean, history: History): LineProposal {
+  const text = normText(l.text);
+  const keys = lineKeys(supplier, l);
+  const reasons: Reason[] = [];
+  let out: Omit<LineProposal, "reasons">;
+  let expected: VatTreatment | undefined;
+
+  const exact = rules.find(r => r.kind === "text" && r.target && text !== "" && normText(r.text ?? "") === text);
+  const rule = exact ?? rules.find(r => r.kind === "supplier" && r.target);
+  if (rule?.target) {
+    const target = { productId: rule.target.productId, account: normAccount(rule.target.account) };
+    out = { target, source: "rule", ruleId: rule.id };
+    expected = rule.vatTreatment;
+    const habit = !exact && text ? unanimous(history.bookings(keys[0])) : null;
+    if (habit && !same(habit.target, target)) reasons.push("rule_conflict");
+  } else {
+    let hit: Booking | null = null;
+    for (const k of keys) if ((hit = unanimous(history.bookings(k)))) break;
+    if (hit) {
+      out = { target: hit.target, source: "history", ruleId: null };
+      expected = hit.vatTreatment;
+    } else {
+      const list = keys.map(k => history.bookings(k)).find(b => b.length) ?? [];
+      out = { target: list.at(-1)?.target ?? null, source: list.length ? "tip" : null, ruleId: null };
+      reasons.push(isNew ? "new_supplier" : list.some(b => !same(b.target, list[0].target)) ? "ambiguous" : "no_basis");
+    }
+  }
+
+  const account = out.target?.account ?? "";
+  if (ASSET.some(p => account.startsWith(p))) reasons.push("fixed_asset");
+  if (account.startsWith(ADVANCE)) reasons.push("advance");
+  if (expected && expected !== l.vatTreatment) reasons.push("vat_treatment");
+  return { ...out, reasons };
+}
+
+/** Lines against the net total, VAT recomputed per rate, net + VAT against the gross total. */
+function totalsMatch(inv: Invoice, tolerance: number): boolean {
+  const base = new Map<number, number>();
+  for (const l of inv.lines) if (l.vatTreatment === "normal") base.set(l.vatRate, (base.get(l.vatRate) ?? 0) + l.net);
+  const vat = [...base].reduce((sum, [rate, net]) => sum + net * rate / 100, 0);
+  return near(inv.lines.reduce((sum, l) => sum + l.net, 0), inv.net, tolerance)
+    && near(vat, inv.vat, tolerance)
+    && near(inv.net + inv.vat, inv.gross, tolerance);
+}
+
+/** Same number and date: it is in. Same number otherwise, or same value within a week: a person decides. */
+function findTwins(inv: Invoice, seen: Seen[]): { exact: string[]; similar: string[] } {
+  const full = normNumber(inv), num = digits(inv.number), date = inv.date.slice(0, 10);
+  const exact: string[] = [], similar: string[] = [];
+  for (const s of seen) {
+    const sameValue = near(s.gross, inv.gross, 0.005);
+    if (full !== "" && s.full === full && s.date === date && sameValue) exact.push(s.id);
+    else if ((full !== "" && s.full === full)
+      || (num !== "" && s.digits === num && s.date.slice(0, 4) === date.slice(0, 4))
+      || (sameValue && Math.abs(dayNo(s.date) - dayNo(date)) <= DUPLICATE_DAYS)) similar.push(s.id);
+  }
+  return { exact, similar };
+}

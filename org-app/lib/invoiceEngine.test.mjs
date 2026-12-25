@@ -1,0 +1,228 @@
+// Run: node --test lib/invoiceEngine.test.mjs   (Node 22.18+ strips the types). Every supplier and number is made up.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { History, propose, normText, normTaxId, vatRatesOn } from "./invoiceEngine.ts";
+
+const RENT = { productId: "P-RENT", account: "628.01" };
+const FUEL = { productId: "P-FUEL", account: "6022.01" };
+const round = n => Math.round(n * 100) / 100;
+
+let serial = 0;
+/** An invoice with correct totals; lines: [text, net, target?, extra?] */
+function invoice(lines, over = {}) {
+  const ls = lines.map(([text, net, target, extra]) => ({ text, net, vatRate: 21, vatTreatment: "normal", ...target, ...extra }));
+  const net = round(ls.reduce((s, l) => s + l.net, 0));
+  const vat = round(ls.reduce((s, l) => s + (l.vatTreatment === "normal" ? l.net * l.vatRate / 100 : 0), 0));
+  serial++;
+  return {
+    id: `N${serial}`, company: "fs", supplierTaxId: "RO111", series: "A", number: String(1000 + serial),
+    date: "2026-03-10", storno: false, net, vat, gross: round(net + vat), lines: ls, ...over,
+  };
+}
+/** Booked months before the tested invoice, with different values, so that nothing looks like a duplicate. */
+function history(...invoices) {
+  const h = new History();
+  invoices.forEach((i, n) => h.add({ ...i, date: `2025-${String(10 + (n % 3)).padStart(2, "0")}-0${1 + (n % 9)}` }));
+  return h;
+}
+const threeRents = () => history(
+  invoice([["Chirie ianuarie 2026", 101, RENT]]), invoice([["Chirie februarie 2026", 102, RENT]]), invoice([["Chirie martie 2026", 100, RENT]]));
+const rule = (over = {}) => ({
+  id: "R1", company: "fs", supplierTaxId: "111", active: true, kind: "text", text: "Chirie", target: RENT, vatTreatment: "normal", ...over,
+});
+const allReasons = p => [...p.reasons, ...p.lines.flatMap(l => l.reasons)];
+
+test("three earlier invoices booked the same way make it green", () => {
+  const p = propose(invoice([["CHIRIE aprilie 2026", 100]]), { history: threeRents() });
+  assert.equal(p.status, "green");
+  assert.deepEqual(p.lines[0], { target: RENT, source: "history", ruleId: null, reasons: [] });
+});
+
+test("the wording ignores case, accents, punctuation, numbers and month names", () => {
+  assert.equal(normText("Închiriere spațiu, luna MARTIE 2026 (nr. 12)"), "INCHIRIERE SPATIU LUNA NR");
+  assert.equal(normText("12/2026"), "");
+  assert.equal(normTaxId("RO 123 456"), "123456");
+  assert.equal(normTaxId("NL123B01"), "NL123B01");
+});
+
+test("the same wording at another supplier or at the other company counts for nothing", () => {
+  for (const over of [{ supplierTaxId: "222" }, { company: "mag" }]) {
+    const p = propose(invoice([["Chirie", 100]], over), { history: threeRents() });
+    assert.equal(p.status, "yellow");
+    assert.equal(p.lines[0].target, null);
+  }
+});
+
+test("guard: new supplier, fewer than 3 earlier invoices", () => {
+  const h = history(invoice([["Chirie", 101, RENT]]), invoice([["Chirie", 102, RENT]]));
+  const p = propose(invoice([["Chirie", 100]]), { history: h });
+  assert.equal(p.status, "yellow");
+  assert.deepEqual(p.lines[0], { target: RENT, source: "tip", ruleId: null, reasons: ["new_supplier"] });
+});
+
+test("three lines of one invoice are not three invoices", () => {
+  const h = history(invoice([["Chirie", 50, RENT], ["Chirie", 51, RENT], ["Chirie", 52, RENT]]));
+  assert.deepEqual(propose(invoice([["Chirie", 100]]), { history: h }).lines[0].reasons, ["new_supplier"]);
+});
+
+test("guard: more than one possible product or account", () => {
+  for (const other of [FUEL, { ...RENT, productId: "P-OTHER" }, { ...RENT, account: "611.02" }]) {
+    const h = history(...[101, 102, 103].map(n => invoice([["Servicii", n, RENT]])), invoice([["Servicii", 104, other]]));
+    const p = propose(invoice([["Servicii", 100]]), { history: h });
+    assert.equal(p.status, "yellow");
+    assert.deepEqual(p.lines[0].reasons, ["ambiguous"]);
+    assert.equal(p.lines[0].source, "tip");
+  }
+});
+
+test("a known supplier whose bookings are too few for a decision stays yellow", () => {
+  const h = history(...[101, 102, 103].map(n => ({ ...invoice([["x", n, RENT]]), lines: [] })), invoice([["Chirie", 104, RENT]]));
+  assert.deepEqual(propose(invoice([["Chirie", 100]]), { history: h }).lines[0].reasons, ["no_basis"]);
+});
+
+test("one yellow line keeps the whole invoice yellow", () => {
+  const h = history(...[101, 102, 103].map(n => invoice([["Chirie", n, RENT], ["Diverse", 5, n === 103 ? FUEL : RENT, { vatRate: 11 }]])));
+  const p = propose(invoice([["Chirie", 90], ["Diverse", 5, {}, { vatRate: 11 }]]), { history: h });
+  assert.deepEqual(p.lines.map(l => l.reasons), [[], ["ambiguous"]]);
+  assert.equal(p.status, "yellow");
+});
+
+test("guard: storno, by its flag or by a negative total", () => {
+  for (const inv of [invoice([["Chirie", 100]], { storno: true }), invoice([["Chirie", -100]])]) {
+    const p = propose(inv, { history: threeRents() });
+    assert.equal(p.status, "yellow");
+    assert.deepEqual(allReasons(p), ["storno"]);
+  }
+});
+
+test("guard: fixed assets and works in progress, with a space in the account too", () => {
+  for (const account of ["2131", "208", "231 .01"]) {
+    const asset = { productId: "P-ASSET", account };
+    const h = history(...[101, 102, 103].map(n => invoice([["Utilaj", n, asset]])));
+    const p = propose(invoice([["Utilaj", 100]]), { history: h });
+    assert.equal(p.status, "yellow");
+    assert.deepEqual(allReasons(p), ["fixed_asset"]);
+  }
+});
+
+test("guard: advance payment (409x)", () => {
+  const h = history(...[101, 102, 103].map(n => invoice([["Avans marfa", n, { productId: "P-ADV", account: "4091" }]])));
+  assert.deepEqual(allReasons(propose(invoice([["Avans marfa", 100]]), { history: h })), ["advance"]);
+});
+
+test("guard: unusual value, above 1.5 times the largest one so far", () => {
+  assert.equal(propose(invoice([["Chirie", 153]]), { history: threeRents() }).status, "green"); // largest: 102
+  assert.deepEqual(allReasons(propose(invoice([["Chirie", 153.01]]), { history: threeRents() })), ["outlier"]);
+});
+
+test("guard: totals that do not add up", () => {
+  const good = invoice([["Chirie", 100]]);
+  for (const over of [{ net: 100.02, gross: 121.02 }, { vat: 21.02, gross: 121.02 }, { gross: 121.02 }]) {
+    assert.deepEqual(allReasons(propose({ ...good, ...over }, { history: threeRents() })), ["total_mismatch"]);
+  }
+});
+
+test("guard: unknown or expired VAT rate", () => {
+  assert.deepEqual(vatRatesOn("2025-07-31"), [0, 5, 9, 19]);
+  assert.deepEqual(vatRatesOn("2025-08-01"), [0, 11, 21]);
+  for (const vatRate of [19, 20]) {
+    const p = propose(invoice([["Chirie", 100, {}, { vatRate }]]), { history: threeRents() });
+    assert.equal(p.status, "yellow");
+    assert.deepEqual(allReasons(p), ["unknown_vat"]);
+  }
+});
+
+test("guard: reverse charge where it was normal so far", () => {
+  const p = propose(invoice([["Chirie", 100, {}, { vatTreatment: "reverse" }]]), { history: threeRents() });
+  assert.deepEqual(allReasons(p), ["vat_treatment"]);
+});
+
+test("guard: closed month", () => {
+  const ctx = { history: threeRents(), closedMonths: ["2026-02"] };
+  assert.equal(propose(invoice([["Chirie", 100]]), ctx).status, "green");
+  assert.deepEqual(allReasons(propose(invoice([["Chirie", 100]], { date: "2026-02-28" }), ctx)), ["closed_month"]);
+});
+
+test("guard: a similar invoice is already booked", () => {
+  const booked = { ...invoice([["Chirie", 100, RENT]]), series: "FF", number: "0077", date: "2026-03-10" };
+  const h = threeRents();
+  h.add(booked);
+  const next = over => propose(invoice([["Chirie", 100]], over), { history: h });
+  // same value within a week; same number with another date; same number written with another series
+  for (const p of [next({ date: "2026-03-17" }), next({ series: "FF", number: "0077", date: "2026-05-02" }),
+    next({ series: "", number: "77", date: "2026-05-02" })]) {
+    assert.equal(p.status, "yellow");
+    assert.deepEqual(allReasons(p), ["possible_duplicate"]);
+    assert.deepEqual(p.matches, [booked.id]);
+  }
+  assert.equal(next({ date: "2026-03-18" }).status, "green");
+  assert.equal(next({ series: "", number: "77", date: "2027-05-02" }).status, "green"); // numbering restarts yearly
+});
+
+test("the same number, date and value means it is already in", () => {
+  const h = threeRents();
+  h.add({ ...invoice([["Chirie", 100, RENT]]), series: "FF", number: "0077" });
+  const p = propose(invoice([["Chirie", 100]], { series: "ff-", number: "0077" }), { history: h });
+  assert.equal(p.status, "already_in");
+  assert.equal(p.matches.length, 1);
+});
+
+test("an invoice made out to someone else is not ours", () => {
+  const ctx = { history: threeRents(), ownTaxId: "RO999" };
+  assert.equal(propose(invoice([["Chirie", 100]], { buyerTaxId: "999" }), ctx).status, "green");
+  assert.equal(propose(invoice([["Chirie", 100]], { buyerTaxId: "888" }), ctx).status, "wrong_company");
+  assert.equal(propose(invoice([["Chirie", 100]], { buyerTaxId: "" }), ctx).status, "wrong_company");
+});
+
+test("an invoice without lines is never green", () => {
+  assert.equal(propose(invoice([]), { history: threeRents() }).status, "yellow");
+});
+
+test("a rule decides where the past cannot, already on the second invoice", () => {
+  const h = history(invoice([["Chirie", 100, FUEL]]));
+  const p = propose(invoice([["Chirie mai", 100]]), { history: h, rules: [rule()] });
+  assert.equal(p.status, "green");
+  assert.deepEqual(p.lines[0], { target: RENT, source: "rule", ruleId: "R1", reasons: [] });
+});
+
+test("a rule works only while active, at its own company and supplier", () => {
+  const h = () => history(invoice([["Chirie", 100, FUEL]]));
+  for (const over of [{ active: false }, { company: "mag" }, { supplierTaxId: "222" }]) {
+    assert.equal(propose(invoice([["Chirie", 100]]), { history: h(), rules: [rule(over)] }).lines[0].source, "tip");
+  }
+});
+
+test("the guards stop a rule too", () => {
+  const h = () => history(invoice([["Chirie", 100, RENT]]));
+  const run = (inv, r = rule(), ctx = {}) => allReasons(propose(inv, { history: h(), rules: [r], ...ctx }));
+  assert.deepEqual(run(invoice([["Chirie", -100]])), ["storno"]);
+  assert.deepEqual(run(invoice([["Chirie", 151]])), ["outlier"]);
+  assert.deepEqual(run(invoice([["Chirie", 100]], { gross: 1 })), ["total_mismatch"]);
+  assert.deepEqual(run(invoice([["Chirie", 100]]), rule({ target: { productId: "P", account: "2131" } })), ["fixed_asset"]);
+  assert.deepEqual(run(invoice([["Chirie", 100]]), rule({ target: { productId: "P", account: "4091" } })), ["advance"]);
+  assert.deepEqual(run(invoice([["Chirie", 100]]), rule({ vatTreatment: "reverse" })), ["vat_treatment"]);
+  assert.deepEqual(run(invoice([["Chirie", 100]]), rule(), { closedMonths: ["2026-03"] }), ["closed_month"]);
+});
+
+test("a wording rule comes before the supplier-wide rule", () => {
+  const rules = [rule({ id: "ALL", kind: "supplier", text: undefined, target: FUEL }), rule()];
+  const p = propose(invoice([["Chirie", 50], ["Altceva", 40]]), { history: threeRents(), rules });
+  assert.deepEqual(p.lines.map(l => l.ruleId), ["R1", "ALL"]);
+  assert.equal(p.status, "green");
+});
+
+test("a supplier-wide rule against an always different habit is a question", () => {
+  const p = propose(invoice([["Chirie", 100]]), { history: threeRents(), rules: [rule({ kind: "supplier", text: undefined, target: FUEL })] });
+  assert.deepEqual(p.lines[0].reasons, ["rule_conflict"]);
+  assert.equal(p.status, "yellow");
+});
+
+test("a line whose text has no letters never matches a wording rule", () => {
+  const p = propose(invoice([["123", 100]]), { history: history(invoice([["Chirie", 100, FUEL]])), rules: [rule({ text: "456" })] });
+  assert.equal(p.lines[0].source, "tip");
+});
+
+test("goods suppliers handled in the webshop are only recognised", () => {
+  const goods = rule({ kind: "webshop_goods", text: undefined, target: undefined });
+  assert.equal(propose(invoice([["Trandafiri", 100]]), { history: threeRents(), rules: [goods] }).status, "webshop_goods");
+});
