@@ -100,6 +100,7 @@ export function normTaxId(id: string): string {
 
 const normAccount = (a: string) => a.replace(/\s/g, "");
 export const isGoods = (account: string) => normAccount(account).startsWith(GOODS);
+export const isImportRounding = (text: string) => normText(text).startsWith(IMPORT_ROUNDING);
 const normNumber = (i: { series: string; number: string }) => plain(i.series + i.number).replace(/[^A-Z0-9]/g, "");
 const digits = (n: string) => n.replace(/\D/g, "").replace(/^0+/, "");
 const dayNo = (d: string) => Date.parse(d.slice(0, 10) + "T00:00:00Z") / 86400000;
@@ -280,10 +281,10 @@ function proposeLine(l: InvoiceLine, supplier: string, rules: Rule[], isNew: boo
   function goodsLine(): boolean {
     if (exact?.target) return isGoods(exact.target.account);
     const sameText = text ? history.bookings(keys[0]) : [];
-    if (text.startsWith(IMPORT_ROUNDING) || sameText.some(b => !isGoods(b.target.account))) return false;
+    if (isImportRounding(text) || sameText.some(b => !isGoods(b.target.account))) return false;
     if (rule?.target) return isGoods(rule.target.account);
     return rules.some(r => r.kind === "webshop_goods") || alwaysGoods(sameText)
-      || alwaysGoods(history.bookings(`${supplier}|S`).filter(b => !normText(b.text).startsWith(IMPORT_ROUNDING)));
+      || alwaysGoods(history.bookings(`${supplier}|S`).filter(b => !isImportRounding(b.text)));
   }
 }
 
