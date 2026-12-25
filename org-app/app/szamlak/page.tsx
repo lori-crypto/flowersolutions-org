@@ -5,7 +5,7 @@ import { supabase, withAuthRetry, signOutAndGo } from "@/lib/supabaseClient";
 import { useI18n } from "@/lib/i18n";
 import { TopNav, fetchMyCaps, capHas, routeForCaps, NoAccessScreen } from "@/lib/TopNav";
 import type { Company, Reason } from "@/lib/invoiceEngine";
-import { groupOf, lineKind, type Group, type LineKind } from "@/lib/invoiceGroups";
+import { groupOf, lineKind, isMissed, differs, type Group, type LineKind } from "@/lib/invoiceGroups";
 import {
   loadTrial, loadMonth, findProducts, decide, markGoods, undoRule, switchOff, makeLive,
   type TrialData, type InvoiceRow, type LineRow, type Pick, type ProductRow, type ProposalRow, type Decision, type RuleRow,
@@ -76,6 +76,7 @@ export default function SzamlakPage() {
   if (!may) return <div className="center-msg">{t("loading")}</div>;
 
   const count = (f: Group) => data?.invoices.filter(i => groupOf(i, data) === f).length ?? 0;
+  const missed = data?.invoices.filter(i => isMissed(i, data)).length ?? 0;
   const shown = data?.invoices.filter(i => groupOf(i, data) === filter) ?? [];
   const trialRules = data?.rules.filter(r => r.trial) ?? [];
   const goLive = (ids: string[]) => act(async () => {
@@ -122,11 +123,12 @@ export default function SzamlakPage() {
           ? <Rules rules={data.rules} busy={busy} onLive={goLive} onOff={id => act(() => switchOff(id))} />
           : <>
               <div className="inv-chips">
-                {(["open", "probable", "green", "done", "other"] as Group[]).map(f => (
-                  <button key={f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>{t("inv_f_" + f)} ({count(f)})</button>
+                {(["open", "goods", "green", "done", "other"] as Group[]).map(f => (
+                  <button key={f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
+                    {t("inv_f_" + f)} ({count(f)}{f === "goods" && missed > 0 ? ", " + t("inv_missed_n").replace("{n}", String(missed)) : ""})</button>
                 ))}
               </div>
-              {filter === "probable" && shown.length > 0 && <p className="muted inv-hint">{t("inv_probable_hint")}</p>}
+              {filter === "goods" && missed > 0 && <p className="muted inv-hint">{t("inv_missed_hint").replace("{n}", String(missed))}</p>}
               {!shown.length && <div className="center-msg">{t(data.invoices.length ? "inv_none" : "inv_no_data")}</div>}
               {shown.map(i => <Invoice key={i.id} inv={i} data={data} company={company} busy={busy} act={act} />)}
             </>}
@@ -150,7 +152,7 @@ const Target = ({ name, id, account }: { name: string | null; id: string; accoun
 type Act = (fn: () => Promise<unknown>) => Promise<void>;
 function Invoice({ inv, data, company, busy, act }: { inv: InvoiceRow; data: TrialData; company: Company; busy: boolean; act: Act }) {
   const { t } = useI18n();
-  const group = groupOf(inv, data);
+  const group = groupOf(inv, data), asked = ["green", "yellow", "new", "decided"].includes(inv.status); // the others were never up for a decision
   const own = data.rules.filter(r => r.inv_suppliers.id === inv.inv_suppliers.id), goodsRule = own.find(r => r.kind === "webshop_goods");
   return (
     <section className={"inv-card " + group}>
@@ -161,27 +163,26 @@ function Invoice({ inv, data, company, busy, act }: { inv: InvoiceRow; data: Tri
         </div>
         <div className="sum">{money(inv.gross)} {inv.currency}<span className="muted">{t("inv_net")} {money(inv.net)} · {t("inv_vat")} {money(inv.vat)}</span></div>
       </div>
-      {group === "other" ? <div className="inv-whys">{inv.reasons.includes("goods") ? <Goods /> : <span className="inv-why">{t("inv_s_" + inv.status)}</span>}</div>
-        : <>
-            {inv.reasons.length > 0 && group !== "done" && <div className="inv-whys"><Reasons codes={inv.reasons} /></div>}
-            {(group === "open" || group === "probable") && (goodsRule
-              ? <div className="inv-note">{t("inv_goods_made")}{" "}
-                  <button className="inv-link" disabled={busy} onClick={() => act(() => switchOff(goodsRule.id))}>{t("inv_rule_undo")}</button></div>
-              : !own.some(r => r.kind === "supplier") && <div className="inv-acts"><button className="inv-btn" disabled={busy}
-                  onClick={() => { if (confirm(t("inv_goods_sure").replace("{n}", inv.inv_suppliers.name))) act(() => markGoods(inv)); }}>{t("inv_goods_btn")}</button></div>)}
-            {inv.inv_lines.map(l => {
-              const decision = data.decisions.get(l.id);
-              // a rule that came back after an undo carries this line too, but it is not what was decided here
-              const rule = decision && data.rules.find(r => r.source_line_id === l.id && r.product_id === decision.product_id && r.account === decision.account);
-              return <Line key={l.id} line={l} head={inv.reasons} proposal={data.proposals.get(l.id)} decision={decision} kind={lineKind(l, data)} rule={rule} company={company} busy={busy} act={act} />;
-            })}
-          </>}
+      {!asked && <div className="inv-whys">{inv.reasons.includes("goods") ? <Goods /> : <span className="inv-why goods">{t("inv_s_" + inv.status)}</span>}</div>}
+      {group === "goods" && isMissed(inv, data) && <div className="inv-whys"><span className="inv-why">{t("inv_missed")}</span></div>}
+      {asked && inv.reasons.length > 0 && group !== "done" && <div className="inv-whys"><Reasons codes={inv.reasons} /></div>}
+      {asked && (group === "open" || group === "goods") && (goodsRule
+        ? <div className="inv-note">{t("inv_goods_made")}{" "}
+            <button className="inv-link" disabled={busy} onClick={() => act(() => switchOff(goodsRule.id))}>{t("inv_rule_undo")}</button></div>
+        : !own.some(r => r.kind === "supplier") && <div className="inv-acts"><button className="inv-btn" disabled={busy}
+            onClick={() => { if (confirm(t("inv_goods_sure").replace("{n}", inv.inv_suppliers.name))) act(() => markGoods(inv)); }}>{t("inv_goods_btn")}</button></div>)}
+      {inv.inv_lines.map(l => {
+        const decision = data.decisions.get(l.id);
+        // a rule that came back after an undo carries this line too, but it is not what was decided here
+        const rule = decision && data.rules.find(r => r.source_line_id === l.id && r.product_id === decision.product_id && r.account === decision.account);
+        return <Line key={l.id} line={l} head={inv.reasons} proposal={data.proposals.get(l.id)} decision={decision} kind={lineKind(l, data)} off={differs(l, data)} asked={asked} rule={rule} company={company} busy={busy} act={act} />;
+      })}
     </section>
   );
 }
 
-function Line({ line, head, proposal: p, decision, kind, rule, company, busy, act }: {
-  line: LineRow; head: Reason[]; proposal?: ProposalRow; decision?: Decision; kind: LineKind; rule?: RuleRow; company: Company; busy: boolean; act: Act;
+function Line({ line, head, proposal: p, decision, kind, off, asked, rule, company, busy, act }: {
+  line: LineRow; head: Reason[]; proposal?: ProposalRow; decision?: Decision; kind: LineKind; off: boolean; asked: boolean; rule?: RuleRow; company: Company; busy: boolean; act: Act;
 }) {
   const { t } = useI18n();
   const [editing, setEditing] = useState(false);
@@ -189,12 +190,14 @@ function Line({ line, head, proposal: p, decision, kind, rule, company, busy, ac
   const offer: Pick | null = p?.product_id && p.account ? { product_id: p.product_id, name: p.product_name, account: p.account } : null;
   const save = (pick: Pick, kind: "text" | "supplier" | null) => act(async () => { await decide(line, p?.id ?? null, pick, kind); setEditing(false); });
   const quiet = kind === "goods" || kind === "rounding"; // nothing to decide
+  const wrong = kind === "missed" && off; // goods, but tipped elsewhere: "Good" would only store the mistake
+  const booked = p?.similar_to.booked;
   const targets = p?.similar_to.textTargets ?? [], latest = p?.similar_to.latest ?? [];
 
   return (
     <div className="inv-line">
       <div className="inv-text">
-        <span>{line.text || "–"}</span>
+        <span>{line.text.trim() || (booked ? <><i>{booked.product_name || booked.product_id}</i> <span className="muted">({t("inv_no_text")})</span></> : "–")}</span>
         <span className="muted">{money(line.net)} · {line.vat_treatment === "reverse" ? t("inv_reverse") : `${t("inv_vat")} ${line.vat_rate}%`}</span>
       </div>
 
@@ -206,6 +209,9 @@ function Line({ line, head, proposal: p, decision, kind, rule, company, busy, ac
               : <span className="muted">{t("inv_no_proposal")}</span>}
             <Reasons codes={own} />
           </div>}
+      {booked && <div className="inv-booked">{t("inv_booked")}: <Target name={booked.product_name} id={booked.product_id} account={booked.account} />
+        {off && <span className="inv-why off">{t("inv_off")}</span>}
+        {kind === "missed" && <> <Goods /> <span className="muted">{t("inv_goods_line")}</span></>}</div>}
       {rule && <div className="inv-note">
         {t(rule.kind === "supplier" ? "inv_rule_made_s" : "inv_rule_made")} {t("inv_rule_recalc")}{" "}
         <button className="inv-link" disabled={busy} onClick={() => act(() => undoRule(rule.id))}>{t("inv_rule_undo")}</button>
@@ -220,9 +226,9 @@ function Line({ line, head, proposal: p, decision, kind, rule, company, busy, ac
       </details>}
 
       {editing ? <Finder company={company} canText={!!line.text_norm} start={offer} busy={busy} onSave={save} onClose={() => setEditing(false)} />
-        : <div className="inv-acts">
-            {!decision && !quiet && offer && <button className="inv-btn main" disabled={busy} onClick={() => save(offer, null)}>{t("inv_ok")}</button>}
-            {!decision && !quiet && offer && p!.source === "tip" && line.text_norm && <button className="inv-btn" disabled={busy} onClick={() => save(offer, "text")}>{t("inv_ok_rule")}</button>}
+        : asked && <div className="inv-acts">
+            {!decision && !quiet && offer && !wrong && <button className="inv-btn main" disabled={busy} onClick={() => save(offer, null)}>{t("inv_ok")}</button>}
+            {!decision && !quiet && offer && !wrong && p!.source === "tip" && line.text_norm && <button className="inv-btn" disabled={busy} onClick={() => save(offer, "text")}>{t("inv_ok_rule")}</button>}
             <button className="inv-btn" disabled={busy} onClick={() => setEditing(true)}>{t("inv_change")}</button>
           </div>}
     </div>

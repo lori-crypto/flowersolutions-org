@@ -1,63 +1,87 @@
+// Invented data. Run: node --test lib/invoiceGroups.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupOf, lineKind } from "./invoiceGroups.ts";
+import { groupOf, lineKind, isMissed, differs } from "./invoiceGroups.ts";
 
 const ROUNDING = "DIFERENTE CALCUL ZECIMALE IMPORT EFACTURA 0.01";
-const tip = (account, more = {}) => ({ account, green: false, reasons: ["ambiguous"], ...more });
-const goods = { account: "371.01", green: false, reasons: ["goods"] };
-const green = account => ({ account, green: true, reasons: [] });
-const none = { account: null, green: false, reasons: ["new_supplier"] };
+const real = (account, product_id = "P1") => ({ product_id, product_name: "X", account });
+// what the machine said (account or null) and how it was really booked (undefined: stored before that was kept)
+const line = (account, booked, more = {}) => ({
+  product_id: account && "P1", account, green: false, reasons: ["ambiguous"],
+  similar_to: booked ? { booked: typeof booked === "string" ? real(booked) : booked } : {}, ...more,
+});
+const sure = booked => line("371.01", booked, { reasons: ["goods"] });
+const green = (account, booked) => line(account, booked, { green: true, reasons: [] });
 
-/** lines: a proposal, or [proposal, { text, decided }]. */
-function group(status, ...lines) {
+// lines: a proposal, or [proposal, { text, decided }]
+function invoice(status, ...lines) {
   const data = { proposals: new Map(), decisions: new Map() };
   const inv_lines = lines.map((l, k) => {
     const [p, o = {}] = Array.isArray(l) ? l : [l];
     if (p) data.proposals.set(String(k), p);
-    if (o.decided) data.decisions.set(String(k), {});
+    if (o.decided) data.decisions.set(String(k), typeof o.decided === "object" ? o.decided : { product_id: "P1", account: "628.01" });
     return { id: String(k), text: o.text ?? "" };
   });
-  return groupOf({ status, inv_lines }, data);
+  return [{ status, inv_lines }, data];
 }
-const rounding = [tip("473.01"), { text: ROUNDING }], done = p => [p, { decided: true }];
+const group = (...a) => groupOf(...invoice(...a));
+const missed = (...a) => isMissed(...invoice(...a));
+const off = (p, o) => { const [i, d] = invoice("yellow", [p, o]); return differs(i.inv_lines[0], d); };
+const rounding = [line("473.01", "473.01"), { text: ROUNDING }], done = p => [p, { decided: true }];
 
-test("goods tips only: probably goods, with any 371 sub-account and beside sure goods", () => {
-  assert.equal(group("yellow", tip("371.02.02")), "probable");
-  assert.equal(group("yellow", tip("371"), goods, tip("371.01", { reasons: ["storno", "new_supplier"] })), "probable");
+test("really booked as goods: on the goods list, marked when the machine would have asked", () => {
+  for (const said of [null, "371.01", "473.01"]) {
+    assert.equal(group("yellow", line(said, "371.02.02")), "goods");
+    assert.equal(missed("yellow", line(said, "371.02.02")), true);
+  }
+  assert.deepEqual([group("webshop_goods", sure("371.01")), missed("webshop_goods", sure("371.01"))], ["goods", false]);
+  assert.deepEqual([group("yellow", sure("371.01"), rounding), missed("yellow", sure("371.01"), rounding)], ["goods", false]);
+  assert.deepEqual([group("yellow", sure("371.01"), line(null, "371.01")), missed("yellow", sure("371.01"), line(null, "371.01"))], ["goods", true]);
 });
-test("a green 371 is probably goods, never green", () => {
-  assert.equal(group("green", green("371.01")), "probable");
-  assert.equal(group("green", green("371.01"), green("628.01")), "green");
+test("a green 371 is goods and was not missed; a green one really booked elsewhere stays green and differs", () => {
+  assert.deepEqual([group("green", green("371.01", "371.01")), missed("green", green("371.01", "371.01"))], ["goods", false]);
+  assert.deepEqual([group("green", green("371.01", "628.01")), off(green("371.01", "628.01"))], ["green", true]);
 });
-test("one line that is not goods keeps the invoice a question", () => {
-  assert.equal(group("yellow", tip("371.01"), tip("628.01")), "open");
-  assert.equal(group("yellow", tip("371.01"), none), "open");
-  assert.equal(group("yellow", tip("371.01"), green("628.01")), "open");
-  assert.equal(group("yellow", tip("3711")), "probable"); // a 371 sub-account written without the dot
-  assert.equal(group("yellow", tip("381")), "open");
+test("a tip to 371 alone does not make it goods", () => {
+  assert.equal(group("yellow", line("371.01", "473.01")), "open");
+  assert.equal(group("yellow", line("371.01")), "open");
 });
-test("no tip stays a question", () => {
-  assert.equal(group("yellow", none), "open");
-  assert.equal(group("new", null), "open");
-  assert.equal(group("yellow"), "open");
+test("mixed invoice: the goods line asks nothing, the others decide", () => {
+  assert.equal(group("yellow", line(null, "371.01"), line("628.01", "628.01")), "open");
+  assert.equal(group("yellow", line(null, "371.01"), green("628.01", "628.01")), "green");
+  assert.equal(group("yellow", line(null, "371.01"), done(line("628.01", "628.01"))), "done");
+  assert.equal(missed("yellow", line(null, "371.01"), line("628.01", "628.01")), false);
 });
 test("the rounding line of the NEXUS import never asks", () => {
-  assert.equal(group("yellow", goods, rounding), "probable");
-  assert.equal(group("yellow", green("628.01"), rounding), "green");
-  assert.equal(group("yellow", tip("628.01"), rounding), "open");
-  assert.equal(group("yellow", done(tip("628.01")), rounding), "done");
+  assert.equal(group("yellow", green("628.01", "628.01"), rounding), "green");
+  assert.equal(group("yellow", line("628.01", "628.01"), rounding), "open");
+  assert.equal(group("yellow", done(line("628.01", "628.01")), rounding), "done");
   assert.equal(group("yellow", rounding), "open"); // nothing else on it: let a person look
 });
-test("decided: when only goods and rounding are left; a goods tip is still probable", () => {
-  assert.equal(group("yellow", done(tip("628.01")), goods), "done");
-  assert.equal(group("yellow", done(tip("628.01")), tip("371.01")), "probable");
-  assert.equal(group("yellow", done(tip("628.01")), tip("624")), "open");
-  assert.equal(group("decided", done(none)), "done");
+test("months stored before the real booking was kept still work", () => {
+  assert.equal(group("yellow", null), "open");
+  assert.equal(group("yellow"), "open");
+  assert.equal(group("yellow", sure(), rounding), "goods");
+  assert.equal(group("green", green("371.01")), "goods");
+  assert.equal(group("green", green("628.01")), "green");
+  assert.equal(off(line("628.01")), false);
 });
-test("what needs no proposal stays where it was", () => {
-  for (const s of ["webshop_goods", "already_in", "wrong_company", "rejected", "unreadable"]) assert.equal(group(s, tip("371.01")), "other");
+test("what was never up for a decision, and what is decided", () => {
+  for (const s of ["already_in", "wrong_company", "rejected", "unreadable"]) assert.equal(group(s, line("371.01", "371.01")), "other");
+  assert.equal(group("decided", done(line(null, "371.01"))), "done");
+  const [i, d] = invoice("yellow", [sure("371.01"), { text: ROUNDING, decided: true }]);
+  assert.equal(lineKind(i.inv_lines[0], d), "decided");
 });
-test("a decision wins over everything the machine says about the line", () => {
-  const data = { proposals: new Map([["a", goods]]), decisions: new Map([["a", {}]]) };
-  assert.equal(lineKind({ id: "a", text: ROUNDING }, data), "decided");
+test("differs: another account or product, but goods against goods is the same", () => {
+  assert.equal(off(line("628.01", "628.01")), false);
+  assert.equal(off(line("628.01", "624")), true);
+  assert.equal(off(line("628.01", real("628.01", "P2"))), true);
+  assert.equal(off(line("371.01", real("371.02.02", "P2"))), false);
+  assert.equal(off(line("371.01", "473.01")), true);
+  assert.equal(off(line(null, "624")), false); // no proposal, nothing to compare
+  assert.equal(off(...rounding), false);
+  assert.equal(off(sure("628.01")), true);
+  assert.equal(off(line("628.01", "371.01", { reasons: ["goods"] })), false); // said to be goods, and it was
+  assert.equal(off(line("628.01", "628.01"), { decided: { product_id: "P1", account: "624" } }), true); // the decision counts, not the proposal
+  assert.equal(off(line("624", "628.01"), { decided: true }), false);
 });

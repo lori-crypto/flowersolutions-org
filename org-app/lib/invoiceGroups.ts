@@ -1,32 +1,46 @@
-// Which list an invoice of the trial screen belongs to (card 56928d9c). Worked out from the stored proposals and
-// decisions, so it needs neither a migration nor a recalculation. Pure code.
+// Which list an invoice of the trial screen belongs to (card 56928d9c). A trial invoice is already booked in NEXUS, so
+// the screen may use the real booking to sort and to compare. The engine never sees it: it would flatter the trial.
 import { isGoods, isImportRounding } from "./invoiceEngine.ts";
 import type { InvoiceRow, LineRow, TrialData } from "./invoices.ts";
 
-/** probable: nobody has to look, but the machine is not sure either. Kept apart so that an exception can be found. */
-export type Group = "open" | "probable" | "green" | "done" | "other";
-/** goods and rounding ask nothing; tip371 would be booked as goods, green or not; the rest is a real question or green. */
-export type LineKind = "decided" | "goods" | "rounding" | "tip371" | "green" | "question";
+export type Group = "open" | "goods" | "green" | "done" | "other";
+/** goods: the machine knew it; missed: really booked as goods, but the machine would have asked. Neither needs a decision, nor does rounding. */
+export type LineKind = "decided" | "goods" | "missed" | "rounding" | "green" | "question";
 
 type Stored = Pick<TrialData, "proposals" | "decisions">;
+type Line = Pick<LineRow, "id" | "text">;
+type Inv = Pick<InvoiceRow, "status"> & { inv_lines: Line[] };
 
-export function lineKind(l: Pick<LineRow, "id" | "text">, data: Stored): LineKind {
+export function lineKind(l: Line, data: Stored): LineKind {
   if (data.decisions.has(l.id)) return "decided";
-  const p = data.proposals.get(l.id);
+  const p = data.proposals.get(l.id), booked = p?.similar_to.booked, proposed = !!p?.account && isGoods(p.account);
   if (p?.reasons.includes("goods")) return "goods";
+  if (booked && isGoods(booked.account)) return p!.green && proposed ? "goods" : "missed";
   if (isImportRounding(l.text)) return "rounding";
-  if (p?.account && isGoods(p.account)) return "tip371";
-  return p?.green ? "green" : "question";
+  if (p?.green) return proposed && !booked ? "goods" : "green"; // stored before the real booking was: one recalculation brings it
+  return "question";
 }
 
-export function groupOf(inv: Pick<InvoiceRow, "status"> & { inv_lines: Pick<LineRow, "id" | "text">[] }, data: Stored): Group {
+export function groupOf(inv: Inv, data: Stored): Group {
   if (inv.status === "decided") return "done";
+  if (inv.status === "webshop_goods") return "goods";
   if (!["green", "yellow", "new"].includes(inv.status)) return "other";
   const kinds = new Set(inv.inv_lines.map(l => lineKind(l, data)));
-  const unsure = inv.inv_lines.some(l => lineKind(l, data) === "tip371" && !data.proposals.get(l.id)?.green);
-  if (!kinds.size || kinds.has("question")) return "open";
-  // the table's own "decided" waits for every line, goods and rounding included
-  if (kinds.has("decided") && !kinds.has("tip371") && !kinds.has("green")) return "done";
-  if (kinds.has("green")) return unsure ? "open" : "green"; // not a goods invoice, so its goods tip is a question like any other
-  return kinds.has("tip371") || kinds.has("goods") ? "probable" : "open";
+  if (kinds.has("question")) return "open";
+  if (kinds.has("green")) return "green";
+  if (kinds.has("decided")) return "done"; // the table's own "decided" waits for every line, goods and rounding included
+  return kinds.has("goods") || kinds.has("missed") ? "goods" : "open";
+}
+
+/** In real life this goods invoice would have been a question. */
+export const isMissed = (inv: Inv, data: Stored) => groupOf(inv, data) === "goods" && inv.inv_lines.some(l => lineKind(l, data) === "missed");
+
+/** What the screen shows of a line (a decision, or else the proposal) against the real booking. Which goods product it was does not matter. */
+export function differs(l: Line, data: Stored): boolean {
+  const p = data.proposals.get(l.id), booked = p?.similar_to.booked, shown = data.decisions.get(l.id) ?? p, kind = lineKind(l, data);
+  if (!booked || kind === "rounding") return false;
+  if (kind === "goods") return !isGoods(booked.account);
+  if (!shown?.account || !shown.product_id) return false;
+  if (isGoods(shown.account) && isGoods(booked.account)) return false;
+  return shown.account !== booked.account || shown.product_id !== booked.product_id;
 }

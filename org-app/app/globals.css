@@ -708,7 +708,7 @@ body.editing .hint{display:block}
 .inv-chips button{border:1px solid #c6ccd4; background:var(--card); color:var(--ink); border-radius:99px; padding:6px 13px; cursor:pointer}
 .inv-chips button.on{background:var(--ink); border-color:var(--ink); color:#fff}
 .inv-card{background:var(--card); border:1px solid var(--line); border-left:5px solid #e0b93b; border-radius:10px; padding:11px 14px; margin-bottom:12px; overflow-wrap:anywhere}
-.inv-card.probable{border-left-color:#7d93b2}
+.inv-card.goods{border-left-color:#7d93b2}
 .inv-card.green{border-left-color:#3b9a5f}
 .inv-card.done,.inv-card.other,.inv-card.inv-rule{border-left-color:var(--wire)}
 .inv-head{display:flex; justify-content:space-between; gap:6px 16px; flex-wrap:wrap}
@@ -724,6 +724,9 @@ body.editing .hint{display:block}
 .inv-text .muted{white-space:nowrap}
 .inv-offer{margin-top:5px; padding:7px 10px; background:#f7f8fa; border-radius:8px}
 .inv-offer.green,.inv-offer.done{background:#e6f4ea}
+.inv-booked{margin-top:5px; padding:0 10px; font-size:13.5px}
+.inv-booked .inv-why{margin-left:6px}
+.inv-why.off{background:#fde2e0; color:#8f1d14}
 .inv-offer .inv-why{margin-left:6px}
 .inv-acct{font-variant-numeric:tabular-nums; background:#e8ecf1; border-radius:5px; padding:1px 6px; font-size:12.5px; white-space:nowrap}
 .inv-note{font-size:12.5px; margin-top:5px}
