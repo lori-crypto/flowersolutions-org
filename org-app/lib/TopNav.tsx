@@ -27,12 +27,13 @@ export function routeForCaps(caps: Set<string>): string | null {
   if (has("posztleiras")) return "/posztleirasok";
   if (has("penztar") || has("hr") || has("penz.ellenorzes")) return "/penztar";
   if (has("homerseklet") || has("homerseklet.beallitas")) return "/homerseklet";
+  if (has("szamlabevitel")) return "/szamlak";
   return null;
 }
 
 // Tiltó képernyő fejléccel és menüvel — sosem zsákutca
 export function NoAccessScreen({ active }: {
-  active: "tabla" | "leave" | "people" | "desc" | "stat" | "penztar" | "temp";
+  active: "tabla" | "leave" | "people" | "desc" | "stat" | "penztar" | "temp" | "invoices";
 }) {
   const { t, lang, setLang } = useI18n();
   return (
@@ -57,7 +58,7 @@ export function NoAccessScreen({ active }: {
 // látja, amelyek pipálva vannak nála. (A tényleges védelem az
 // adatbázisban van — ez a kényelmi réteg.)
 export function TopNav({ active }: {
-  active: "tabla" | "leave" | "people" | "desc" | "stat" | "penztar" | "temp";
+  active: "tabla" | "leave" | "people" | "desc" | "stat" | "penztar" | "temp" | "invoices";
 }) {
   const { t } = useI18n();
   const [caps, setCaps] = useState<Set<string> | null>(null);
@@ -79,6 +80,7 @@ export function TopNav({ active }: {
     { k: "stat", href: "/statisztika", label: t("nav_stat"), show: hr },
     { k: "penztar", href: "/penztar", label: t("nav_penztar"), show: hr || has("penztar") || has("penz.ellenorzes") },
     { k: "temp", href: "/homerseklet", label: t("nav_temp"), show: has("homerseklet") || has("homerseklet.beallitas") },
+    { k: "invoices", href: "/szamlak", label: t("nav_invoices"), show: has("szamlabevitel") },
   ];
   return (
     <nav className="topnav">

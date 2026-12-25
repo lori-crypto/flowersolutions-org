@@ -19,6 +19,7 @@ const CAPS = [
   { key: "posztleiras", tk: "cap_posztleiras_view" },
   { key: "penztar", tk: "cap_penztar" },
   { key: "penz.ellenorzes", tk: "cap_penzell" },
+  { key: "szamlabevitel", tk: "cap_szamlabevitel" },
   { key: "tabla.szerkesztes", tk: "cap_tabla" },
   { key: "posztleiras.szerkesztes", tk: "cap_posztleiras" },
   { key: "hr", tk: "cap_hr" },

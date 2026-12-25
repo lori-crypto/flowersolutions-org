@@ -6,6 +6,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { History, propose } from "../org-app/lib/invoiceEngine.ts";
+import { bookedInvoices } from "../org-app/lib/invoiceNexus.ts";
 
 const dir = process.argv[2];
 if (!dir) throw new Error("usage: node scripts/invoice_backtest.mjs <dir>");
@@ -15,36 +16,10 @@ const PLAN = { invoices: 1954, green: 380, wrongAccount: 3, wrongProduct: 6 };
 // Guards of plan point 4 that the plan's measurement did not contain yet.
 const LATER = new Set(["advance", "total_mismatch", "unknown_vat", "vat_treatment", "number_format", "possible_duplicate"]);
 
-const str = v => (v === null || v === undefined ? "" : String(v).trim());
-const num = v => Number(v ?? 0);
 const read = (co, kind) => readdirSync(join(dir, co)).filter(f => f.startsWith(kind) && f.endsWith(".json")).sort()
   .flatMap(f => JSON.parse(readFileSync(join(dir, co, f), "utf8")));
 
-function load(co) {
-  const lines = Map.groupBy(read(co, "lines_"), l => str(l.id_document));
-  return read(co, "heads_")
-    .filter(h => !h.anulare && str(h.moneda) === "RON" && lines.has(str(h.id_document)))
-    .sort((a, b) => (str(a.data_cr) < str(b.data_cr) ? -1 : str(a.data_cr) > str(b.data_cr) ? 1 : 0))
-    .map(h => {
-      const vatTreatment = h.taxare_inversa ? "reverse" : "normal";
-      const own = lines.get(str(h.id_document));
-      // corectie_tva: the bookkeeper's correction to the supplier's own VAT rounding, not part of the recomputed VAT
-      const vat = num(h.valoare_cu_tva) - num(h.valoare) - own.reduce((s, l) => s + num(l.corectie_tva), 0);
-      return {
-        entered: str(h.data_cr).slice(0, 10), type: str(h.tip_document),
-        inv: {
-          id: str(h.id_document), viaWebshop: /^(SIV|BLF)/.test(str(h.id_extern)), company: co, supplierTaxId: str(h.cif_furnizor) || `id${str(h.id_furnizor)}`,
-          series: str(h.serie_document), number: str(h.numar_document), date: str(h.data_document).slice(0, 10),
-          storno: num(h.valoare) < 0, net: num(h.valoare),
-          vat, gross: num(h.valoare) + vat,
-          lines: own.map(l => ({
-            text: str(l.denumire_sup), net: num(l.cantitate) * num(l.pret_achizitie), vatRate: num(l.cota_tva_int), vatTreatment,
-            productId: str(l.id_produs), account: str(l.cont_produs),
-          })),
-        },
-      };
-    });
-}
+const load = co => bookedInvoices(co, read(co, "heads_"), read(co, "lines_"));
 
 const counter = () => ({ invoices: 0, green: 0, wrongAccount: 0, wrongProduct: 0, lines: 0, greenLines: 0 });
 const total = { plan: counter(), all: counter() };
