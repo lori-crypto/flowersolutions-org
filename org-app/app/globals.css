@@ -687,3 +687,55 @@ body.editing .hint{display:block}
 .pend-box h3{margin:0 0 8px; font-size:15px}
 .pend-row{display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:8px 0; border-top:1px solid #f0dca6; font-size:13.5px}
 .pend-row .btn-save,.pend-row .btn-cancel{padding:7px 12px}
+
+/* ── számla-javaslatok (56928d9c) ─────────────────────────── */
+.inv-trial{background:#fff3cd; color:#6b4e00; border-bottom:2px solid #e0b93b; padding:8px 18px; font-weight:700; text-align:center}
+.inv-wrap{max-width:900px; margin:0 auto; padding:14px 14px 90px}
+.inv-bar{display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap}
+.inv-bar label{display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--muted)}
+.inv-bar select,.inv-bar input,.inv-find input{font:inherit; color:var(--ink); background:var(--card); border:1px solid #c6ccd4; border-radius:8px; padding:7px 9px; min-height:38px}
+.inv-btn{border:1px solid #c6ccd4; background:var(--card); color:var(--ink); border-radius:8px; padding:7px 13px; min-height:38px; cursor:pointer; font-size:13.5px}
+.inv-btn:hover:not(:disabled){border-color:#2f7a4f}
+.inv-btn.main{background:#2f7a4f; border-color:#2f7a4f; color:#fff; font-weight:600}
+.inv-btn:disabled,.inv-link:disabled{opacity:.5; cursor:default}
+.inv-link{border:none; background:none; color:var(--accent); text-decoration:underline; cursor:pointer; padding:6px 2px}
+.inv-msg{margin-top:10px; padding:8px 12px; border-radius:8px; background:#e9f2ec; color:#1d5a33; overflow-wrap:anywhere}
+.inv-msg.bad{background:#fbeae7; color:#9c2b1f}
+.inv-tabs{display:flex; gap:4px; margin:16px 0 10px; border-bottom:1px solid var(--line)}
+.inv-tabs button{border:none; background:none; padding:9px 14px; cursor:pointer; color:var(--muted); border-bottom:3px solid transparent}
+.inv-tabs button.on{color:var(--ink); font-weight:700; border-color:#2f7a4f}
+.inv-chips{display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px}
+.inv-chips button{border:1px solid #c6ccd4; background:var(--card); color:var(--ink); border-radius:99px; padding:6px 13px; cursor:pointer}
+.inv-chips button.on{background:var(--ink); border-color:var(--ink); color:#fff}
+.inv-card{background:var(--card); border:1px solid var(--line); border-left:5px solid #e0b93b; border-radius:10px; padding:11px 14px; margin-bottom:12px; overflow-wrap:anywhere}
+.inv-card.green{border-left-color:#3b9a5f}
+.inv-card.done,.inv-card.other,.inv-card.inv-rule{border-left-color:var(--wire)}
+.inv-head{display:flex; justify-content:space-between; gap:6px 16px; flex-wrap:wrap}
+.inv-head .who{min-width:0}
+.inv-head .muted{display:block}
+.inv-head .sum{font-weight:700; margin-left:auto; text-align:right; font-variant-numeric:tabular-nums}
+.inv-head .sum .muted{font-weight:400}
+.inv-whys{margin-top:7px}
+.inv-why{display:inline-block; background:#fff3cd; color:#6b4e00; border-radius:99px; padding:2px 9px; font-size:12px; margin:2px 5px 2px 0}
+.inv-line{border-top:1px solid var(--line); margin-top:10px; padding-top:9px}
+.inv-text{display:flex; justify-content:space-between; gap:12px}
+.inv-text .muted{white-space:nowrap}
+.inv-offer{margin-top:5px; padding:7px 10px; background:#f7f8fa; border-radius:8px}
+.inv-offer.green,.inv-offer.done{background:#e6f4ea}
+.inv-offer .inv-why{margin-left:6px}
+.inv-acct{font-variant-numeric:tabular-nums; background:#e8ecf1; border-radius:5px; padding:1px 6px; font-size:12.5px; white-space:nowrap}
+.inv-note{font-size:12.5px; margin-top:5px}
+.inv-note.warn{color:#6b4e00}
+.inv-note ul,.inv-past ul{margin:4px 0 0; padding-left:18px}
+.inv-past{margin-top:6px; font-size:12.5px}
+.inv-past summary{cursor:pointer; color:var(--muted); padding:3px 0}
+.inv-acts{display:flex; gap:8px; flex-wrap:wrap; margin-top:8px}
+.inv-find{margin-top:8px; padding:10px; border:1px solid var(--line); border-radius:8px}
+.inv-find>input{width:100%}
+.inv-hits{list-style:none; padding:0; margin:6px 0; max-height:250px; overflow:auto; border:1px solid var(--line); border-radius:8px}
+.inv-hits button{width:100%; text-align:left; border:none; border-bottom:1px solid var(--line); background:none; color:var(--ink); padding:9px 10px; cursor:pointer}
+.inv-hits button:hover,.inv-hits button.on{background:#e6f4ea}
+.inv-pick{margin-top:8px; display:flex; gap:6px 14px; align-items:center; flex-wrap:wrap}
+.inv-pick input{width:110px}
+.inv-hint{margin-bottom:10px}
+.inv-h{margin:20px 0 8px; font-size:14px}
