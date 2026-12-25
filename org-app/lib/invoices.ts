@@ -18,7 +18,7 @@ export type InvoiceRow = {
 export type RuleRow = {
   id: string; kind: "text" | "supplier" | "webshop_goods"; text_norm: string | null; product_id: string | null; product_name: string | null;
   account: string | null; trial: boolean; active: boolean; created_at: string; source_line_id: string | null;
-  inv_suppliers: { name: string; company: Company };
+  inv_suppliers: { id: string; name: string; company: Company };
 };
 export type ProductRow = { product_id: string; name: string; account: string; used: number };
 export type TrialData = {
@@ -49,7 +49,7 @@ export async function loadTrial(company: Company): Promise<TrialData> {
       .select("id, status, series, number, doc_date, currency, net, vat, gross, reasons, inv_suppliers(id, name, tax_id_shown), inv_lines(id, line_no, text, text_norm, net, vat_rate, vat_treatment)")
       .eq("company", company).eq("source", "trial").order("doc_date", { ascending: false }).order("id").range(a, b)),
     all<RuleRow>((a, b) => supabase.from("inv_rules")
-      .select("id, kind, text_norm, product_id, product_name, account, trial, active, created_at, source_line_id, inv_suppliers!inner(name, company)")
+      .select("id, kind, text_norm, product_id, product_name, account, trial, active, created_at, source_line_id, inv_suppliers!inner(id, name, company)")
       .eq("inv_suppliers.company", company).eq("active", true).order("created_at", { ascending: false }).order("id").range(a, b)),
   ]);
   for (const i of invoices) i.inv_lines.sort((a, b) => a.line_no - b.line_no);
@@ -80,6 +80,11 @@ export async function decide(line: LineRow, proposalId: number | null, p: Pick, 
     p_line: line.id, p_proposal: proposalId, p_product_id: p.product_id, p_product_name: p.name, p_account: p.account,
     p_vat_treatment: line.vat_treatment, p_rule: rule,
   });
+  if (error) throw new Error(error.message);
+}
+/** "This is goods": from now on what this supplier sends is goods, except a wording that was booked elsewhere. */
+export async function markGoods(inv: InvoiceRow) {
+  const { error } = await supabase.from("inv_rules").insert({ supplier_id: inv.inv_suppliers.id, kind: "webshop_goods", source_invoice_id: inv.id });
   if (error) throw new Error(error.message);
 }
 /** The rule goes and the one it replaced comes back. */

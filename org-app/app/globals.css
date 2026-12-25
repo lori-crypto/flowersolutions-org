@@ -717,6 +717,7 @@ body.editing .hint{display:block}
 .inv-head .sum .muted{font-weight:400}
 .inv-whys{margin-top:7px}
 .inv-why{display:inline-block; background:#fff3cd; color:#6b4e00; border-radius:99px; padding:2px 9px; font-size:12px; margin:2px 5px 2px 0}
+.inv-why.goods{background:#e8ecf1; color:var(--ink)}
 .inv-line{border-top:1px solid var(--line); margin-top:10px; padding-top:9px}
 .inv-text{display:flex; justify-content:space-between; gap:12px}
 .inv-text .muted{white-space:nowrap}
