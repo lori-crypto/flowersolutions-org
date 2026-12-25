@@ -18,12 +18,17 @@ export type Invoice = {
   net: number; vat: number; gross: number;
   lines: InvoiceLine[];
 };
-export type BookedInvoice = Omit<Invoice, "lines"> & { id: string; lines: (InvoiceLine & Target)[] };
+export type BookedInvoice = Omit<Invoice, "lines"> & {
+  id: string;
+  viaWebshop?: boolean;       // the webshop's import entered it (NEXUS id_extern SIV... or BLF...)
+  lines: (InvoiceLine & Target & { productName?: string })[];
+};
 
 // "text": this wording at this supplier; "supplier": everything else at this supplier;
 // "webshop_goods": the supplier's goods are imported in the webshop, no proposal here.
 export type Rule = {
   id: string; company: Company; supplierTaxId: string; active: boolean;
+  trial?: boolean;            // made while trying the screen: counts only in a trial until a person makes it live
   kind: "text" | "supplier" | "webshop_goods";
   text?: string;
   target?: Target;
@@ -41,6 +46,7 @@ export type Reason =
   | "outlier"
   | "total_mismatch"
   | "unknown_vat"
+  | "number_format"       // the series or the number does not fit in the NEXUS field
   | "vat_treatment"
   | "closed_month"
   | "possible_duplicate";
@@ -60,7 +66,11 @@ export type Proposal = {
 
 export const MIN_INVOICES = 3;
 export const OUTLIER_FACTOR = 1.5;
-export const DUPLICATE_DAYS = 7;
+export const DUPLICATE_DAYS = 7;    // same value within this many days: maybe the same invoice
+export const WEBSHOP_RUN = 10;      // this many invoices in a row entered by the webshop: its goods go there
+export const NEXUS_SERIES_MAX = 10; // serie_document varchar(10), numar_document varchar(20): NEXUS docs 3089, 4411
+export const NEXUS_NUMBER_MAX = 20;
+const ENERGY = "6051";              // energy is billed for earlier periods too, at the rate of that period
 const ASSET = ["20", "21", "23"];
 const ADVANCE = "409";
 
@@ -89,15 +99,22 @@ const digits = (n: string) => n.replace(/\D/g, "").replace(/^0+/, "");
 const dayNo = (d: string) => Date.parse(d.slice(0, 10) + "T00:00:00Z") / 86400000;
 const near = (a: number, b: number, tolerance: number) => Math.abs(a - b) <= tolerance + 1e-6;
 
-/** Romanian rates by invoice date. Anything else, an old rate too, is a question. */
+const OLD_RATES = [0, 5, 9, 19];
+/** Romanian rates by invoice date. Anything else is a question, except in rateFits(). */
 export function vatRatesOn(date: string): number[] {
-  return date >= "2025-08-01" ? [0, 11, 21] : [0, 5, 9, 19];
+  return date >= "2025-08-01" ? [0, 11, 21] : OLD_RATES;
 }
 
 // ── What has been booked so far ──────────────────────────────
 
-type Booking = { invoiceId: string; target: Target; vatTreatment: VatTreatment };
-type Seen = { id: string; full: string; digits: string; date: string; gross: number };
+type Booking = { invoiceId: string; target: Target; vatTreatment: VatTreatment; date: string; text: string; productName: string };
+type Seen = { id: string; full: string; digits: string; date: string; gross: number; viaWebshop: boolean };
+
+/** What the screen shows next to a line: the latest bookings like it, and every target its wording ever had. */
+export type Similar = {
+  latest: { invoiceId: string; date: string; text: string; productId: string; productName: string; account: string }[];
+  textTargets: { productId: string; productName: string; account: string; invoices: number }[];
+};
 
 const same = (a: Target, b: Target) => a.productId === b.productId && a.account === b.account;
 
@@ -113,18 +130,45 @@ export class History {
       const b: Booking = {
         invoiceId: inv.id, vatTreatment: l.vatTreatment,
         target: { productId: l.productId, account: normAccount(l.account) },
+        date: inv.date.slice(0, 10), text: l.text, productName: l.productName ?? "",
       };
       for (const k of lineKeys(s, l)) push(this.keys, k, b);
     }
     this.largest.set(s, Math.max(this.largest.get(s) ?? 0, Math.abs(inv.net)));
     push(this.invoices, s, {
       id: inv.id, full: normNumber(inv), digits: digits(inv.number), date: inv.date.slice(0, 10), gross: inv.gross,
+      viaWebshop: inv.viaWebshop ?? false,
     });
   }
 
   bookings(key: string): Booking[] { return this.keys.get(key) ?? []; }
   largestNet(supplier: string): number { return this.largest.get(supplier) ?? 0; }
   seen(supplier: string): Seen[] { return this.invoices.get(supplier) ?? []; }
+
+  /** The supplier's latest invoices were all entered by the webshop. One entered by hand and it is a question again. */
+  goesToWebshop(supplier: string): boolean {
+    const last = this.seen(supplier).slice(-WEBSHOP_RUN);
+    return last.length === WEBSHOP_RUN && last.every(s => s.viaWebshop);
+  }
+
+  similar(inv: { company: Company; supplierTaxId: string }, line: InvoiceLine, count = 3): Similar {
+    const keys = lineKeys(supplierKey(inv), line);
+    const list = keys.map(k => this.bookings(k)).find(b => b.length) ?? [];
+    const latest = new Map<string, Booking>(); // one line per invoice
+    for (const b of [...list].reverse()) if (latest.size < count && !latest.has(b.invoiceId)) latest.set(b.invoiceId, b);
+    const targets = new Map<string, { last: Booking; invoices: Set<string> }>();
+    if (normText(line.text)) for (const b of this.bookings(keys[0])) {
+      const k = `${b.target.productId}|${b.target.account}`;
+      const t = targets.get(k) ?? { last: b, invoices: new Set() };
+      t.last = b; t.invoices.add(b.invoiceId);
+      targets.set(k, t);
+    }
+    return {
+      latest: [...latest.values()].map(b => ({ invoiceId: b.invoiceId, date: b.date, text: b.text, productName: b.productName, ...b.target })),
+      textTargets: [...targets.values()].map(t => ({ productName: t.last.productName, ...t.last.target, invoices: t.invoices.size }))
+        .sort((a, b) => b.invoices - a.invoices),
+    };
+  }
 }
 
 function push<T>(m: Map<string, T[]>, k: string, v: T) {
@@ -154,19 +198,23 @@ export type Context = {
   ownTaxId?: string;          // tax id of the company that must be the buyer
   closedMonths?: string[];    // YYYY-MM
   tolerance?: number;         // allowed difference in the totals, in the invoice currency
+  trial?: boolean;            // trying the screen on old invoices: trial rules count too, before the live ones
 };
 
 export function propose(inv: Invoice, ctx: Context): Proposal {
   const supplier = supplierKey(inv);
-  const rules = (ctx.rules ?? []).filter(r => r.active && supplierKey(r) === supplier);
+  const rules = (ctx.rules ?? []).filter(r => r.active && (ctx.trial || !r.trial) && supplierKey(r) === supplier)
+    .sort((a, b) => Number(b.trial ?? false) - Number(a.trial ?? false));
   const isNew = ctx.history.seen(supplier).length < MIN_INVOICES;
   const lines = inv.lines.map(l => proposeLine(l, supplier, rules, isNew, ctx.history));
 
   const reasons: Reason[] = [];
-  if (inv.storno || inv.net < 0 || inv.gross < 0) reasons.push("storno");
+  const storno = inv.storno || inv.net < 0 || inv.gross < 0;
+  if (storno) reasons.push("storno");
   else if (Math.abs(inv.net) > OUTLIER_FACTOR * ctx.history.largestNet(supplier)) reasons.push("outlier");
   if (!totalsMatch(inv, ctx.tolerance ?? 0.01)) reasons.push("total_mismatch");
-  if (inv.lines.some(l => !vatRatesOn(inv.date).includes(l.vatRate))) reasons.push("unknown_vat");
+  if (inv.lines.some(l => !rateFits(l, inv.date, storno, supplier, ctx.history))) reasons.push("unknown_vat");
+  if (inv.series.trim().length > NEXUS_SERIES_MAX || inv.number.trim().length > NEXUS_NUMBER_MAX) reasons.push("number_format");
   if (ctx.closedMonths?.includes(inv.date.slice(0, 7))) reasons.push("closed_month");
 
   const twins = findTwins(inv, ctx.history.seen(supplier));
@@ -175,7 +223,7 @@ export function propose(inv: Invoice, ctx: Context): Proposal {
   const status: Proposal["status"] =
     ctx.ownTaxId && inv.buyerTaxId !== undefined && normTaxId(inv.buyerTaxId) !== normTaxId(ctx.ownTaxId) ? "wrong_company"
     : twins.exact.length ? "already_in"
-    : rules.some(r => r.kind === "webshop_goods") ? "webshop_goods"
+    : rules.some(r => r.kind === "webshop_goods") || ctx.history.goesToWebshop(supplier) ? "webshop_goods"
     : reasons.length || !lines.length || lines.some(l => l.reasons.length) ? "yellow"
     : "green";
   return { status, reasons, lines, matches: twins.exact.length ? twins.exact : twins.similar };
@@ -214,6 +262,14 @@ function proposeLine(l: InvoiceLine, supplier: string, rules: Rule[], isNew: boo
   if (account.startsWith(ADVANCE)) reasons.push("advance");
   if (expected && expected !== l.vatTreatment) reasons.push("vat_treatment");
   return { ...out, reasons };
+}
+
+/** Old rates: a storno repeats the rate of the original; 19% passes on a wording that was always booked as energy. */
+function rateFits(l: InvoiceLine, date: string, storno: boolean, supplier: string, history: History): boolean {
+  if (vatRatesOn(date).includes(l.vatRate)) return true;
+  if (storno) return OLD_RATES.includes(l.vatRate);
+  if (l.vatRate !== 19 || !normText(l.text)) return false;
+  return unanimous(history.bookings(lineKeys(supplier, l)[0]))?.target.account.startsWith(ENERGY) ?? false;
 }
 
 /** Lines against the net total, VAT recomputed per rate, net + VAT against the gross total. */

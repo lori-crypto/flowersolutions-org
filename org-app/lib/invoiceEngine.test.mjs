@@ -1,7 +1,7 @@
 // Run: node --test lib/invoiceEngine.test.mjs   (Node 22.18+ strips the types). Every supplier and number is made up.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { History, propose, normText, normTaxId, vatRatesOn } from "./invoiceEngine.ts";
+import { History, propose, normText, normTaxId, vatRatesOn, WEBSHOP_RUN } from "./invoiceEngine.ts";
 
 const RENT = { productId: "P-RENT", account: "628.01" };
 const FUEL = { productId: "P-FUEL", account: "6022.01" };
@@ -225,4 +225,63 @@ test("a line whose text has no letters never matches a wording rule", () => {
 test("goods suppliers handled in the webshop are only recognised", () => {
   const goods = rule({ kind: "webshop_goods", text: undefined, target: undefined });
   assert.equal(propose(invoice([["Trandafiri", 100]]), { history: threeRents(), rules: [goods] }).status, "webshop_goods");
+});
+
+test("19% passes only on a wording that was always booked as energy (6051)", () => {
+  const old = { vatRate: 19 };
+  const booked = account => history(...[101, 102, 100].map(v => invoice([["Energie electrica", v, { productId: "P-EN", account }]])));
+  assert.equal(propose(invoice([["Energie electrica", 100, {}, old]]), { history: booked("6051") }).status, "green");
+  assert.deepEqual(allReasons(propose(invoice([["Energie electrica", 100, {}, old]]), { history: booked("628.01") })), ["unknown_vat"]);
+  assert.deepEqual(allReasons(propose(invoice([["Energie electrica", 100, {}, { vatRate: 9 }]]), { history: booked("6051") })), ["unknown_vat"]);
+  // another wording of the same supplier, and a wording that did not always go to 6051
+  assert.ok(allReasons(propose(invoice([["Penalitati", 100, {}, old]]), { history: booked("6051") })).includes("unknown_vat"));
+  const mixed = booked("6051");
+  mixed.add(invoice([["Energie electrica", 90, RENT]], { date: "2026-01-05" }));
+  assert.ok(allReasons(propose(invoice([["Energie electrica", 100, {}, old]]), { history: mixed })).includes("unknown_vat"));
+});
+
+test("a storno is stopped by its own guard only, an old rate on it is no separate objection", () => {
+  const h = threeRents();
+  assert.deepEqual(allReasons(propose(invoice([["Chirie", -100, {}, { vatRate: 19 }]]), { history: h })), ["storno"]);
+  assert.deepEqual(allReasons(propose(invoice([["Chirie", -100, {}, { vatRate: 20 }]]), { history: h })), ["storno", "unknown_vat"]);
+});
+
+test("guard: a series or number that does not fit in NEXUS", () => {
+  const go = over => allReasons(propose(invoice([["Chirie", 100]], over), { history: threeRents() }));
+  assert.deepEqual(go({ series: "ABCDEFGHIJ", number: "JB8W12GG-00081234567" }), []);
+  assert.deepEqual(go({ series: "ABCDEFGHIJK" }), ["number_format"]);
+  assert.deepEqual(go({ number: "123456789012345678901" }), ["number_format"]);
+});
+
+test("goods go to the webshop once its import entered the last ten invoices, until one is entered by hand", () => {
+  const at = (n, viaWebshop) => invoice([["Rosa", 50 + n, RENT]], { viaWebshop, date: `2025-1${n % 3}-0${1 + (n % 9)}` });
+  const h = new History();
+  h.add(at(0, false));
+  for (let n = 1; n < WEBSHOP_RUN; n++) h.add(at(n, true));
+  assert.notEqual(propose(invoice([["Rosa", 55.5]]), { history: h }).status, "webshop_goods");
+  h.add(at(10, true));
+  assert.equal(propose(invoice([["Rosa", 55.5]]), { history: h }).status, "webshop_goods");
+  h.add(at(11, false));
+  assert.notEqual(propose(invoice([["Rosa", 55.5]]), { history: h }).status, "webshop_goods");
+});
+
+test("a rule made in the trial counts only in a trial, and there before the live one", () => {
+  const live = rule({ id: "LIVE", target: FUEL }), trial = rule({ id: "TRIAL", trial: true });
+  const h = threeRents(), inv = invoice([["Chirie", 100]]);
+  assert.equal(propose(inv, { history: h, rules: [trial] }).lines[0].source, "history");
+  assert.equal(propose(inv, { history: h, rules: [live, trial] }).lines[0].ruleId, "LIVE");
+  assert.equal(propose(inv, { history: h, rules: [live, trial], trial: true }).lines[0].ruleId, "TRIAL");
+  assert.equal(propose(inv, { history: h, rules: [live], trial: true }).lines[0].ruleId, "LIVE");
+});
+
+test("similar bookings: the three latest invoices, and every product the wording ever went to", () => {
+  const h = new History(), named = { ...RENT, productName: "RENT" };
+  [["2025-10-01", named], ["2025-11-01", named], ["2025-12-01", FUEL], ["2026-01-01", named]].forEach(([date, target], n) =>
+    h.add(invoice([[`Chirie luna ${n + 1}`, 100 + n, target], [`Chirie luna ${n + 1}`, 10, target]], { id: `B${n}`, date })));
+  const s = h.similar({ company: "fs", supplierTaxId: "111" }, invoice([["CHIRIE LUNA 9", 100]]).lines[0]);
+  assert.deepEqual(s.latest.map(b => [b.invoiceId, b.productId]), [["B3", "P-RENT"], ["B2", "P-FUEL"], ["B1", "P-RENT"]]);
+  assert.deepEqual(s.textTargets.map(x => [x.productName, x.account, x.invoices]), [["RENT", "628.01", 3], ["", "6022.01", 1]]);
+  // no such wording: the supplier's bookings at the same rate are shown, but the wording itself has no past
+  const other = h.similar({ company: "fs", supplierTaxId: "111" }, invoice([["Altceva", 100]]).lines[0]);
+  assert.deepEqual([other.latest.length, other.textTargets.length], [3, 0]);
 });

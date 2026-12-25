@@ -13,7 +13,7 @@ if (!dir) throw new Error("usage: node scripts/invoice_backtest.mjs <dir>");
 // Measured by the plan's own script on the download of 2026-12-24.
 const PLAN = { invoices: 1954, green: 380, wrongAccount: 3, wrongProduct: 6 };
 // Guards of plan point 4 that the plan's measurement did not contain yet.
-const LATER = new Set(["advance", "total_mismatch", "unknown_vat", "vat_treatment", "possible_duplicate"]);
+const LATER = new Set(["advance", "total_mismatch", "unknown_vat", "vat_treatment", "number_format", "possible_duplicate"]);
 
 const str = v => (v === null || v === undefined ? "" : String(v).trim());
 const num = v => Number(v ?? 0);
@@ -33,7 +33,7 @@ function load(co) {
       return {
         entered: str(h.data_cr).slice(0, 10), type: str(h.tip_document),
         inv: {
-          id: str(h.id_document), company: co, supplierTaxId: str(h.cif_furnizor) || `id${str(h.id_furnizor)}`,
+          id: str(h.id_document), viaWebshop: /^(SIV|BLF)/.test(str(h.id_extern)), company: co, supplierTaxId: str(h.cif_furnizor) || `id${str(h.id_furnizor)}`,
           series: str(h.serie_document), number: str(h.numar_document), date: str(h.data_document).slice(0, 10),
           storno: num(h.valoare) < 0, net: num(h.valoare),
           vat, gross: num(h.valoare) + vat,
@@ -75,10 +75,10 @@ for (const co of ["fs", "mag"]) {
         const planGreen = { invoice: planLines.every(Boolean), lines: planLines };
         const allGreen = {
           invoice: p.status === "green",
-          lines: p.lines.map(l => p.status !== "already_in" && !p.reasons.length && !l.reasons.length),
+          lines: p.lines.map(l => p.status !== "already_in" && p.status !== "webshop_goods" && !p.reasons.length && !l.reasons.length),
         };
         for (const c of [part, total]) { count(c.plan, planGreen, inv, p); count(c.all, allGreen, inv, p); }
-        const reasons = new Set([...p.reasons, ...p.lines.flatMap(l => l.reasons), ...(p.status === "already_in" ? ["already_in"] : [])]);
+        const reasons = new Set([...p.reasons, ...p.lines.flatMap(l => l.reasons), ...(p.status === "already_in" ? ["already_in"] : []), ...(p.status === "webshop_goods" ? ["webshop_goods"] : [])]);
         for (const r of reasons) why[r] = (why[r] ?? 0) + 1;
         if (planGreen.invoice && !allGreen.invoice) for (const r of reasons) blocked[r] = (blocked[r] ?? 0) + 1;
       }
