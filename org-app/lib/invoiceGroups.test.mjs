@@ -1,7 +1,7 @@
 // Invented data. Run: node --test lib/invoiceGroups.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupOf, lineKind, isMissed, differs, waiting, sameAs } from "./invoiceGroups.ts";
+import { groupOf, lineKind, isMissed, differs, waiting, sameAs, asBooked, allBooked } from "./invoiceGroups.ts";
 
 const ROUNDING = "DIFERENTE CALCUL ZECIMALE IMPORT EFACTURA 0.01";
 const real = (account, product_id = "P1") => ({ product_id, product_name: "X", account });
@@ -112,4 +112,21 @@ test("sameAs: the same wording, VAT and proposal; never empty texts, decided lin
   assert.deepEqual([same(3, "offer"), same(4, "offer"), same(6, "text"), same(7, "text")], [[], [], [], []]);
   assert.deepEqual([same(5, "offer"), same(5, "text")], [[], [0, 1, 2, 3, 4]], "no proposal: nothing to say yes to, but one choice serves all");
   for (const k of [8, 9, 10, 11, 12, 13]) assert.deepEqual([same(k, "offer"), same(k, "text")], [[], []], "line " + k);
+});
+
+test("as it was booked: only on waiting lines with a product and an account; the whole invoice only when every one has it", () => {
+  const all = (...a) => { const [i, d] = invoice(...a); return allBooked(i, d).map(l => +l.id); };
+  const none = line(null, "624"), one = (p, o) => { const [i, d] = invoice("yellow", [p, o]); return asBooked(i.inv_lines[0], d)?.account ?? null; };
+  assert.deepEqual([one(none), one(line("628.01", "624")), one(green("624", "624"))], ["624", "624", "624"]);
+  assert.deepEqual([one(line("628.01")), one(line(null, real("624", ""))), one(line(null, real("")))], [null, null, null]);
+  assert.deepEqual([one(...done(none)), one(line(null, "371.01")), one(sure("371.01")), one(...rounding)], [null, null, null, null]);
+  assert.deepEqual(all("yellow", none, line("628.01", "611"), green("628.01", "628.01"), sure("371.01"), line(null, "371.01"), rounding, done(none)), [0, 1, 2]);
+  assert.deepEqual([all("yellow", none, line("628.01")), all("decided", none), all("yellow", done(none))], [[], [], []]);
+});
+
+test("sameAs by the real booking", () => {
+  const p = [line(null, "624"), line("628.01", "624"), line(null, "611"), line(null), line(null, real("624", "P2")), line(null, "371.01")];
+  const data = { proposals: new Map(p.map((x, k) => [String(k), x])), decisions: new Map() };
+  const lines = p.map((_, k) => ({ id: String(k), text: "X", text_norm: "X", vat_treatment: "normal" }));
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map(k => sameAs(lines[k], lines, data, "booked").map(l => +l.id)), [[1], [0], [], [], [], []]);
 });

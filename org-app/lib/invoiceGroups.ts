@@ -2,6 +2,7 @@
 // the screen may use the real booking to sort and to compare. The engine never sees it: it would flatter the trial.
 import { isGoods, isImportRounding } from "./invoiceEngine.ts";
 import type { InvoiceRow, LineRow, TrialData } from "./invoices.ts";
+import type { Booked } from "./invoiceTrial.ts";
 
 export type Group = "open" | "goods" | "green" | "done" | "other";
 /** goods: the machine knew it; missed: really booked as goods, but the machine would have asked. Neither needs a decision, nor does rounding. */
@@ -21,10 +22,11 @@ export function lineKind(l: Line, data: Stored): LineKind {
   return "question";
 }
 
+const waits = (l: Line, data: Stored) => ["question", "green"].includes(lineKind(l, data));
 const asking = (inv: Inv) => ["green", "yellow", "new"].includes(inv.status);
 /** How many lines still wait for a person: a green one too, until it is approved. */
 export const waiting = (inv: Inv, data: Stored) =>
-  asking(inv) ? inv.inv_lines.filter(l => ["question", "green"].includes(lineKind(l, data))).length : 0;
+  asking(inv) ? inv.inv_lines.filter(l => waits(l, data)).length : 0;
 
 export function groupOf(inv: Inv, data: Stored): Group {
   if (inv.status === "decided") return "done";
@@ -50,14 +52,27 @@ export function differs(l: Line, data: Stored): boolean {
   return shown.account !== booked.account || shown.product_id !== booked.product_id;
 }
 
+// How a waiting line was really booked, when that can be said yes to. It is the person's choice; the engine still does not see it.
+export function asBooked(l: Line, data: Stored): Booked | null {
+  const booked = data.proposals.get(l.id)?.similar_to.booked;
+  return booked?.product_id && booked.account && waits(l, data) ? booked : null;
+}
+
 // The other lines of the invoice that wait for the same answer as this one: the same wording and VAT treatment, and with
-// "offer" the same proposal too. A line without a text stands alone, and so does one that waits for nothing.
-export function sameAs(l: LineRow, lines: LineRow[], data: Stored, by: "text" | "offer"): LineRow[] {
-  const waits = (x: LineRow) => ["question", "green"].includes(lineKind(x, data)), p = data.proposals.get(l.id);
-  if (!l.text_norm.trim() || !waits(l)) return [];
+// "offer" the same proposal too, with "booked" the same real booking. A line without a text stands alone, and so does one
+// that waits for nothing.
+export function sameAs(l: LineRow, lines: LineRow[], data: Stored, by: "text" | "offer" | "booked"): LineRow[] {
+  const target = (x: LineRow) => by === "booked" ? asBooked(x, data) : data.proposals.get(x.id), p = target(l);
+  if (!l.text_norm.trim() || !waits(l, data)) return [];
   return lines.filter(x => {
-    const q = data.proposals.get(x.id);
-    return x.id !== l.id && x.text_norm === l.text_norm && x.vat_treatment === l.vat_treatment && waits(x)
+    const q = target(x);
+    return x.id !== l.id && x.text_norm === l.text_norm && x.vat_treatment === l.vat_treatment && waits(x, data)
       && (by === "text" || (!!p?.product_id && p.product_id === q?.product_id && p.account === q.account));
   });
+}
+
+// The waiting lines, when every one of them has a real booking to say yes to; otherwise none.
+export function allBooked(inv: Pick<InvoiceRow, "status" | "inv_lines">, data: Stored): LineRow[] {
+  const lines = asking(inv) ? inv.inv_lines.filter(l => waits(l, data)) : [];
+  return lines.every(l => asBooked(l, data)) ? lines : [];
 }

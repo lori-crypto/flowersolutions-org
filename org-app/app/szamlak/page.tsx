@@ -6,7 +6,7 @@ import { useI18n } from "@/lib/i18n";
 import { TopNav, fetchMyCaps, capHas, routeForCaps, NoAccessScreen } from "@/lib/TopNav";
 import type { Company, Place, Reason } from "@/lib/invoiceEngine";
 import { accountName } from "@/lib/invoiceAccounts";
-import { groupOf, lineKind, isMissed, differs, waiting, sameAs, type Group, type LineKind } from "@/lib/invoiceGroups";
+import { groupOf, lineKind, isMissed, differs, waiting, sameAs, asBooked, allBooked, type Group, type LineKind } from "@/lib/invoiceGroups";
 import { readClosed, saveClosed } from "@/lib/invoiceFolds";
 import {
   loadTrial, loadMonth, findProducts, decideLines, markGoods, undoRule, switchOff, makeLive,
@@ -233,13 +233,16 @@ function Invoice({ inv, data, company, busy, act, shut, held, note, onFold }: {
   const group = groupOf(inv, data), asked = ["green", "yellow", "new", "decided"].includes(inv.status); // the others were never up for a decision
   const own = data.rules.filter(r => r.inv_suppliers.id === inv.inv_suppliers.id), goodsRule = own.find(r => r.kind === "webshop_goods");
   const ready = held && left === 0 && group === "done" ? "inv_all_done" : held?.goods && goodsRule ? "inv_goods_done" : null;
-  const others = (l: LineRow, by: "text" | "offer") => sameAs(l, inv.inv_lines, data, by).filter(x => !editing.has(x.id)); // another choice was begun there
-  const save = (l: LineRow, pick: Pick, rule: "text" | "supplier" | null, more: LineRow[]) => act(async () => {
-    const r = await decideLines([...more, l], data, pick, rule, data.decisions.has(l.id) ? l.id : undefined);
+  const others = (l: LineRow, by: "text" | "offer" | "booked") => sameAs(l, inv.inv_lines, data, by).filter(x => !editing.has(x.id)); // another choice was begun there
+  const bookedPick = (l: LineRow): Pick | null => { const b = asBooked(l, data); return b && { product_id: b.product_id, name: b.product_name || null, account: b.account }; };
+  const wholly = allBooked(inv, data).filter(l => !editing.has(l.id)), again = !!note?.bad && !note.line; // what is left of it after an error may be one line
+  // `line`: whose button it was; without it the button of the whole invoice
+  const save = (lines: LineRow[], pick: (l: LineRow) => Pick, rule: "text" | "supplier" | null, line?: LineRow) => act(async () => {
+    const r = await decideLines(lines, data, pick, rule, line && data.decisions.has(line.id) ? line.id : undefined);
     if (r.left) return { bad: true, text: (r.saved ? t("inv_part_saved").replace("{k}", String(r.saved)).replace("{n}", String(r.left)) : t("inv_not_saved")) + " " + r.error };
-    edit(l.id, false);
+    if (line) edit(line.id, false);
     return r.skipped ? { text: t("inv_skipped").replace("{n}", String(r.skipped)) } : null;
-  }, { inv: inv.id, line: l.id });
+  }, { inv: inv.id, line: line?.id });
   return (
     <section className={"inv-card " + group + (shut ? " shut" : "") + (ready ? " ready" : "")}>
       <div className="inv-head" ref={head} onClick={e => {
@@ -269,15 +272,17 @@ function Invoice({ inv, data, company, busy, act, shut, held, note, onFold }: {
             <button className="inv-link" disabled={busy} onClick={() => act(() => switchOff(goodsRule.id), { inv: inv.id })}>{t("inv_rule_undo")}</button></div>
         : !own.some(r => r.kind === "supplier") && <div className="inv-acts"><button className="inv-btn" disabled={busy}
             onClick={() => { if (confirm(t("inv_goods_sure").replace("{n}", inv.inv_suppliers.name))) act(() => markGoods(inv), { inv: inv.id, goods: true }); }}>{t("inv_goods_btn")}</button></div>)}
+      {wholly.length > (again ? 0 : 1) && <div className="inv-acts"><button className="inv-btn" disabled={busy}
+        onClick={() => save(wholly, l => bookedPick(l)!, null)}>{t("inv_all_booked").replace("{n}", String(wholly.length))}</button></div>}
       {!note?.line && <Beside note={note} />}
       {inv.inv_lines.map(l => {
         const decision = data.decisions.get(l.id);
         // a rule that came back after an undo carries this line too, but it is not what was decided here
         const rule = decision && data.rules.find(r => r.source_line_id === l.id && r.product_id === decision.product_id && r.account === decision.account);
         return <Line key={l.id} line={l} head={inv.reasons} proposal={data.proposals.get(l.id)} decision={decision} kind={lineKind(l, data)} off={differs(l, data)} asked={asked} rule={rule} company={company} busy={busy}
-          same={others(l, "offer").length + 1} sameText={others(l, "text").length + 1} note={note?.line === l.id ? note : null}
+          booked={bookedPick(l)} same={others(l, "offer").length + 1} sameBooked={others(l, "booked").length + 1} sameText={others(l, "text").length + 1} note={note?.line === l.id ? note : null}
           onUndo={id => act(() => undoRule(id), { inv: inv.id, line: l.id })}
-          onSave={(pick, kind, from) => save(l, pick, kind, from ? others(l, from) : [])}
+          onSave={(pick, kind, from) => save([...(from ? others(l, from) : []), l], () => pick, kind, l)}
           editing={editing.has(l.id)} setEditing={on => edit(l.id, on)} />;
       })}
       </div>
@@ -285,11 +290,12 @@ function Invoice({ inv, data, company, busy, act, shut, held, note, onFold }: {
   );
 }
 
-// `from`: together with the lines of the same proposal or of the same wording; null: this line only
-type Save = (pick: Pick, rule: "text" | "supplier" | null, from: "offer" | "text" | null) => void;
-function Line({ line, head, proposal: p, decision, kind, off, asked, rule, company, busy, same, sameText, note, onUndo, onSave, editing, setEditing }: {
+// `from`: together with the lines of the same proposal, real booking or wording; null: this line only
+type Save = (pick: Pick, rule: "text" | "supplier" | null, from: "offer" | "booked" | "text" | null) => void;
+function Line({ line, head, proposal: p, decision, kind, off, asked, rule, company, busy, booked: real, same, sameBooked, sameText, note, onUndo, onSave, editing, setEditing }: {
   line: LineRow; head: Reason[]; proposal?: ProposalRow; decision?: Decision; kind: LineKind; off: boolean; asked: boolean; rule?: RuleRow; company: Company; busy: boolean;
-  same: number; sameText: number; // how many lines wait for the same answer, this one included
+  booked: Pick | null; // how it was really booked, while the line waits
+  same: number; sameBooked: number; sameText: number; // how many lines wait for the same answer, this one included
   note: Note | null; onUndo: (rule: string) => void; onSave: Save;
   editing: boolean; setEditing: (on: boolean) => void;
 }) {
@@ -300,6 +306,7 @@ function Line({ line, head, proposal: p, decision, kind, off, asked, rule, compa
   const quiet = kind === "goods" || kind === "rounding"; // nothing to decide
   const wrong = kind === "missed" && off; // goods, but tipped elsewhere: "Good" would only store the mistake
   const booked = p?.similar_to.booked;
+  const other = real && (offer?.product_id !== real.product_id || offer.account !== real.account) ? real : null; // "Good" would not say this
   const past = p?.similar_to, latest = past?.latest ?? [], places = past?.places ?? past?.textTargets ?? [];
   const textPlaces = past?.places ? past.basis === "text" : places.length > 0;
   const warn = !decision && !quiet && textPlaces && places.length > 1; // then the list stands in the open, not in the fold
@@ -343,6 +350,11 @@ function Line({ line, head, proposal: p, decision, kind, off, asked, rule, compa
               <button className="inv-btn main" disabled={busy} onClick={() => onSave(offer, null, "offer")}>{many("inv_ok", same)}</button>
               {same > 1 && <button className="inv-btn" disabled={busy} onClick={() => onSave(offer, null, null)}>{t("inv_only_this")}</button>}
               {p!.source === "tip" && line.text_norm && <button className="inv-btn" disabled={busy} onClick={() => onSave(offer, "text", "offer")}>{many("inv_ok_rule", same)}</button>}
+            </>}
+            {other && <>
+              <button className={"inv-btn" + (offer ? "" : " main")} disabled={busy} onClick={() => onSave(other, null, "booked")}>{many("inv_ok_booked", sameBooked)}</button>
+              {!offer && sameBooked > 1 && <button className="inv-btn" disabled={busy} onClick={() => onSave(other, null, null)}>{t("inv_only_this")}</button>}
+              {line.text_norm.trim() && <button className="inv-btn" disabled={busy} onClick={() => onSave(other, "text", "booked")}>{many("inv_ok_booked_rule", sameBooked)}</button>}
             </>}
             <button className="inv-btn" disabled={busy} onClick={() => setEditing(true)}>{t("inv_change")}</button>
           </div>}
