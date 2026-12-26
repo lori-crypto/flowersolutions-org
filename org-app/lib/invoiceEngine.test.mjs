@@ -222,6 +222,25 @@ test("a line whose text has no letters never matches a wording rule", () => {
   assert.equal(p.lines[0].source, "tip");
 });
 
+test("a tip takes the account its product usually goes to, and stays a question", () => {
+  const SHIP = { productId: "P-SHIP", account: "624.01" }, slip = { productId: "P-SHIP", account: "627.01" };
+  const others = n => Array.from({ length: n }, (_, k) => invoice([["Transport", 50 + k, SHIP]], { supplierTaxId: "RO222" }));
+  const tip = (...booked) => propose(invoice([["Livrare", 100]]), { history: history(...booked, invoice([["Livrare", 70, slip]])) });
+  const p = tip(...others(9));
+  assert.deepEqual(p.lines[0], { target: SHIP, source: "tip", ruleId: null, reasons: ["new_supplier"], goods: false });
+  assert.equal(p.status, "yellow");
+  assert.deepEqual(tip(...others(8)).lines[0].target, slip, "8 of 9 is not a habit yet");
+  assert.deepEqual(tip(...others(2)).lines[0].target, slip, "nor are two invoices");
+});
+
+test("the usual account never touches what was always booked the same way", () => {
+  const slip = { productId: "P-SHIP", account: "627.01" }, h = history(
+    ...Array.from({ length: 40 }, (_, k) => invoice([["Transport", 50 + k, { productId: "P-SHIP", account: "624.01" }]], { supplierTaxId: "RO222" })),
+    ...[70, 71, 72].map(n => invoice([["Livrare", n, slip]])));
+  const p = propose(invoice([["Livrare", 71]]), { history: h });
+  assert.deepEqual([p.lines[0].target, p.lines[0].source], [slip, "history"]);
+});
+
 test("goods suppliers handled in the webshop are only recognised", () => {
   const goods = rule({ kind: "webshop_goods", text: undefined, target: undefined });
   assert.equal(propose(invoice([["Trandafiri", 100]]), { history: threeRents(), rules: [goods] }).status, "webshop_goods");

@@ -69,6 +69,8 @@ export type Proposal = {
 
 export const MIN_INVOICES = 3;
 export const OUTLIER_FACTOR = 1.5;
+// A tip against the product's habit, measured on 2026: at 90% the habit was right 10 times and the tip twice, at 80% 11 and 11.
+const USUAL_INVOICES = 5, USUAL_SHARE = 0.9;
 export const DUPLICATE_DAYS = 7;    // same value within this many days: maybe the same invoice
 export const WEBSHOP_RUN = 10;      // this many invoices in a row entered by the webshop: its goods go there
 export const NEXUS_SERIES_MAX = 10; // serie_document varchar(10), numar_document varchar(20): NEXUS docs 3089, 4411
@@ -135,6 +137,7 @@ export class History {
   private keys = new Map<string, Booking[]>();
   private largest = new Map<string, number>();
   private invoices = new Map<string, Seen[]>();
+  private products = new Map<string, Map<string, Set<string>>>(); // product -> account -> invoices
 
   add(inv: BookedInvoice) {
     const s = supplierKey(inv);
@@ -145,6 +148,10 @@ export class History {
         date: inv.date.slice(0, 10), text: l.text, productName: l.productName ?? "",
       };
       for (const k of lineKeys(s, l)) push(this.keys, k, b);
+      if (b.target.productId && b.target.account) {
+        const on = this.products.get(b.target.productId) ?? new Map<string, Set<string>>();
+        this.products.set(b.target.productId, on.set(b.target.account, (on.get(b.target.account) ?? new Set()).add(inv.id)));
+      }
     }
     this.largest.set(s, Math.max(this.largest.get(s) ?? 0, Math.abs(inv.net)));
     push(this.invoices, s, {
@@ -154,6 +161,11 @@ export class History {
   }
 
   bookings(key: string): Booking[] { return this.keys.get(key) ?? []; }
+  /** The account a product nearly always goes to, whoever sent it; null when there is no such habit. */
+  usualAccount(productId: string): string | null {
+    const on = [...this.products.get(productId) ?? []].map(([account, invs]) => ({ account, n: invs.size })), all = on.reduce((s, x) => s + x.n, 0);
+    return on.find(x => x.n >= USUAL_INVOICES && x.n / all >= USUAL_SHARE)?.account ?? null;
+  }
   largestNet(supplier: string): number { return this.largest.get(supplier) ?? 0; }
   seen(supplier: string): Seen[] { return this.invoices.get(supplier) ?? []; }
 
@@ -274,7 +286,9 @@ function proposeLine(l: InvoiceLine, supplier: string, rules: Rule[], isNew: boo
       expected = hit.vatTreatment;
     } else {
       const list = keys.map(k => history.bookings(k)).find(b => b.length) ?? [];
-      out = { target: list.at(-1)?.target ?? null, source: list.length ? "tip" : null, ruleId: null };
+      const last = list.at(-1)?.target ?? null;
+      // the latest booking may have been a mistake: the tip takes the account the product usually goes to
+      out = { target: last && { ...last, account: history.usualAccount(last.productId) ?? last.account }, source: last ? "tip" : null, ruleId: null };
       reasons.push(isNew ? "new_supplier" : list.some(b => !same(b.target, list[0].target)) ? "ambiguous" : "no_basis");
     }
   }
