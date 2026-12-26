@@ -2,7 +2,7 @@
 import { supabase, withAuthRetry } from "./supabaseClient";
 import type { Company, Place, Reason, Similar } from "./invoiceEngine";
 import type { Booked } from "./invoiceTrial";
-import { decideEach, type Saved } from "./invoiceDecide";
+import { correctEach, decideEach, type Saved } from "./invoiceDecide";
 import type { Mark } from "./invoiceWrong";
 
 export type Decision = { id: number; line_id: string; product_id: string; product_name: string | null; account: string };
@@ -112,6 +112,20 @@ export function decideLines(lines: LineRow[], data: TrialData, pick: (l: LineRow
 export async function markLines(marks: { line_id: string; verdict: Mark["verdict"]; correct_account: string | null }[]) {
   const { error } = await supabase.from("inv_account_marks").insert(marks);
   if (error) throw new Error(error.message);
+}
+/** The right product and account of lines marked as booked to a wrong account (lib/invoiceDecide.ts), the pressed one last.
+ *  Where the account turns out to be the booked one, only the product was wrong, and the mark is taken back. */
+export function correctLines(lines: LineRow[], data: TrialData, pick: Pick, rule: "text" | "supplier" | null) {
+  const mark = (l: LineRow) => data.proposals.get(l.id)?.similar_to.booked?.account === pick.account
+    ? { line_id: l.id, verdict: "undone" as const, correct_account: null } : { line_id: l.id, verdict: "wrong" as const, correct_account: pick.account };
+  return correctEach(lines, pick, !!rule, data.decisions,
+    ids => withAuthRetry(async () => {
+      const { data: rows, error } = await supabase.from("inv_decisions").select("id, line_id, product_id, account").in("line_id", ids).order("id");
+      if (error) throw new Error(error.message);
+      return new Map((rows as Decision[]).map(r => [r.line_id, r]));
+    }),
+    (l, last) => withAuthRetry(() => decide(l, data.proposals.get(l.id)?.id ?? null, pick, last ? rule : null)),
+    some => withAuthRetry(() => markLines(some.map(mark))));
 }
 /** "This is goods": from now on what this supplier sends is goods, except a wording that was booked elsewhere. */
 export async function markGoods(inv: InvoiceRow) {

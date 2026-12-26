@@ -12,7 +12,7 @@ import { wrongReport } from "@/lib/invoiceReport";
 import { xlsx } from "@/lib/xlsx";
 import { readClosed, saveClosed } from "@/lib/invoiceFolds";
 import {
-  loadTrial, loadMonth, findProducts, decideLines, markLines, markGoods, undoRule, switchOff, makeLive,
+  loadTrial, loadMonth, findProducts, decideLines, correctLines, markLines, markGoods, undoRule, switchOff, makeLive,
   type TrialData, type InvoiceRow, type LineRow, type Pick, type ProductRow, type ProposalRow, type Decision, type RuleRow,
 } from "@/lib/invoices";
 
@@ -331,6 +331,19 @@ function Invoice({ inv, data, wrong, only, company, busy, act, shut, held, note,
     if (line) edit(line.id, false);
     return r.skipped ? { text: t("inv_skipped").replace("{n}", String(r.skipped)) } : null;
   }, { inv: inv.id, line: line?.id });
+  // marked lines whose saving broke off half-way: the next press takes all of them again, whatever each looks like by then
+  const [begun, setBegun] = useState<ReadonlyMap<string, string[]>>(new Map());
+  const together = (l: LineRow) => { // the marked lines that get one answer with this one, itself the last
+    const alike = sameMarked(l, inv.inv_lines, data).filter(x => !editing.has(x.id)), again = begun.get(l.id) ?? [];
+    return [...inv.inv_lines.filter(x => x.id !== l.id && (alike.includes(x) || again.includes(x.id))), l];
+  };
+  const correct = (lines: LineRow[], pick: Pick, rule: "text" | "supplier" | null, line: LineRow) => act(async () => {
+    const r = await correctLines(lines, data, pick, rule);
+    setBegun(now => { const next = new Map(now); if (r.left) next.set(line.id, lines.map(l => l.id)); else next.delete(line.id); return next; });
+    if (r.left) return { bad: true, text: (r.unmarked ? t("inv_wrong_unmarked") : r.saved ? t("inv_part_saved").replace("{k}", String(r.saved)).replace("{n}", String(r.left)) : t("inv_not_saved")) + " " + r.error };
+    edit(line.id, false);
+    return r.skipped ? { text: t("inv_skipped").replace("{n}", String(r.skipped)) } : null;
+  }, { inv: inv.id, line: line.id, stay: true });
   const mark = (lines: LineRow[], line: LineRow, verdict: "wrong" | "fine" | "undone", account: string | null = null) =>
     act(() => markLines(lines.map(l => ({ line_id: l.id, verdict, correct_account: account }))), { inv: inv.id, line: line.id, stay: true });
   return (
@@ -370,11 +383,18 @@ function Invoice({ inv, data, wrong, only, company, busy, act, shut, held, note,
         // a rule that came back after an undo carries this line too, but it is not what was decided here
         const rule = decision && data.rules.find(r => r.source_line_id === l.id && r.product_id === decision.product_id && r.account === decision.account);
         const w = wrong.get(l.id), booked = data.proposals.get(l.id)?.similar_to.booked, bad = w?.state === "check" && !only ? undefined : w;
-        return <Line key={l.id} line={l} pale={only && !w} bad={bad} canMark={!!data.marks && !!booked?.account} alike={sameMarked(l, inv.inv_lines, data)}
-          offered={booked ? offerAccount(l.id, data, { booked: w?.booked ?? booked, correct: null }) : ""} onMark={(lines, verdict, account) => mark(lines, l, verdict, account)} head={inv.reasons} proposal={data.proposals.get(l.id)} decision={decision} kind={lineKind(l, data)} off={differs(l, data)} asked={asked} rule={rule} company={company} busy={busy}
-          booked={bookedPick(l)} same={others(l, "offer").length + 1} sameBooked={others(l, "booked").length + 1} sameText={others(l, "text").length + 1} note={note?.line === l.id ? note : null}
+        const marked = w?.state === "marked", group = marked ? together(l) : [];
+        const offered = booked ? offerAccount(l.id, data, { booked: w?.booked ?? booked, correct: null, product: w?.product }) : "";
+        const real: Pick | null = booked?.product_id ? { product_id: booked.product_id, name: booked.product_name || null, account: booked.account } : null;
+        const stands = decision ? { product_id: decision.product_id, name: decision.product_name, account: decision.account } : real;
+        // a decision on another account says "wrong" by itself: taking back only the mark would change nothing
+        const back = marked && real && decision && decision.account !== real.account ? (lines: LineRow[]) => { correct(lines, real, null, l); } : undefined;
+        return <Line key={l.id} line={l} pale={only && !w} bad={bad} canMark={!!data.marks && !!booked?.account} alike={marked ? group.slice(0, -1) : sameMarked(l, inv.inv_lines, data)}
+          offered={offered} start={marked && stands ? { ...stands, account: w.correct || offered || stands.account } : null} onAsBooked={back}
+          onMark={(lines, verdict, account) => marked && decision && stands && account ? correct(lines, { ...stands, account }, null, l) : mark(lines, l, verdict, account)} head={inv.reasons} proposal={data.proposals.get(l.id)} decision={decision} kind={lineKind(l, data)} off={differs(l, data)} asked={asked} rule={rule} company={company} busy={busy}
+          booked={bookedPick(l)} same={others(l, "offer").length + 1} sameBooked={others(l, "booked").length + 1} sameText={marked ? group.length : others(l, "text").length + 1} note={note?.line === l.id ? note : null}
           onUndo={id => act(() => undoRule(id), { inv: inv.id, line: l.id })}
-          onSave={(pick, kind, from) => save([...(from ? others(l, from) : []), l], () => pick, kind, l)}
+          onSave={(pick, kind, from) => marked ? correct(from ? group : [l], pick, kind, l) : save([...(from ? others(l, from) : []), l], () => pick, kind, l)}
           editing={editing.has(l.id)} setEditing={on => edit(l.id, on)} />;
       })}
       </div>
@@ -384,9 +404,11 @@ function Invoice({ inv, data, wrong, only, company, busy, act, shut, held, note,
 
 // `from`: together with the lines of the same proposal, real booking or wording; null: this line only
 type Save = (pick: Pick, rule: "text" | "supplier" | null, from: "offer" | "booked" | "text" | null) => void;
-function Line({ line, pale, bad, canMark, alike, offered, onMark, head, proposal: p, decision, kind, off, asked, rule, company, busy, booked: real, same, sameBooked, sameText, note, onUndo, onSave, editing, setEditing }: {
+function Line({ line, pale, bad, canMark, alike, offered, start, onAsBooked, onMark, head, proposal: p, decision, kind, off, asked, rule, company, busy, booked: real, same, sameBooked, sameText, note, onUndo, onSave, editing, setEditing }: {
   line: LineRow; pale: boolean;
   bad?: Wrong; canMark: boolean; alike: LineRow[]; offered: string; // alike: the lines one press marks together with this one
+  start: Pick | null; // on a marked line: the answer that stands, where choosing another product begins
+  onAsBooked?: (lines: LineRow[]) => void; // stands in for taking back the mark
   onMark: (lines: LineRow[], verdict: "wrong" | "fine" | "undone", account?: string | null) => void;
   head: Reason[]; proposal?: ProposalRow; decision?: Decision; kind: LineKind; off: boolean; asked: boolean; rule?: RuleRow; company: Company; busy: boolean;
   booked: Pick | null; // how it was really booked, while the line waits
@@ -427,7 +449,7 @@ function Line({ line, pale, bad, canMark, alike, offered, onMark, head, proposal
       {booked && <div className="inv-booked">{t("inv_booked")}: <Target name={booked.product_name} id={booked.product_id} account={booked.account} />
         {off && <span className="inv-why off">{t("inv_off")}</span>}
         {kind === "missed" && <> <Goods /> <span className="muted">{t("inv_goods_line")}</span></>}</div>}
-      {bad && <WrongBox key={bad.state + bad.correct} bad={bad} canMark={canMark} offered={offered} busy={busy} n={alike.length + 1}
+      {bad && <WrongBox key={[bad.state, bad.correct, bad.product?.id].join()} bad={bad} onAsBooked={onAsBooked && (one => onAsBooked(one ? [line] : [...alike, line]))} canMark={canMark} offered={offered} busy={busy} n={alike.length + 1}
         onMark={(verdict, account, one) => onMark(one ? [line] : [...alike, line], verdict, account)} />}
       {rule && <div className="inv-note">
         {t(rule.kind === "supplier" ? "inv_rule_made_s" : "inv_rule_made")} {t("inv_rule_recalc")}{" "}
@@ -443,8 +465,9 @@ function Line({ line, pale, bad, canMark, alike, offered, onMark, head, proposal
           : <p className="muted">{t("inv_no_latest")}</p>}
       </details>}
 
-      {editing ? <Finder company={company} canText={!!line.text_norm} start={offer ?? (booked?.product_id ? { product_id: booked.product_id, name: booked.product_name || null, account: booked.account } : null)} busy={busy} same={sameText} onSave={onSave} onClose={() => setEditing(false)} />
-        : bad?.state !== "marked" && bad?.state !== "check" && (asked || canMark) && <div className="inv-acts">
+      {editing ? <Finder company={company} canText={!!line.text_norm} start={start ?? offer ?? (booked?.product_id ? { product_id: booked.product_id, name: booked.product_name || null, account: booked.account } : null)} busy={busy} same={sameText} onSave={onSave} onClose={() => setEditing(false)} />
+        : bad?.state === "marked" ? canMark && <div className="inv-acts"><button className="inv-btn" disabled={busy} onClick={() => setEditing(true)}>{t("inv_change")}</button></div>
+        : bad?.state !== "check" && (asked || canMark) && <div className="inv-acts">
             {asked && <>
             {!decision && !quiet && offer && !wrong && <>
               <button className={"inv-btn" + (other ? "" : " main")} disabled={busy} onClick={() => onSave(offer, null, "offer")}>{many(other ? "inv_ok_offer" : "inv_ok", same, mine)}</button>
@@ -469,8 +492,8 @@ function Line({ line, pale, bad, canMark, alike, offered, onMark, head, proposal
 }
 
 /** Booked to a wrong account: what it should have been, and the way back. The offered account counts only when it is saved. */
-function WrongBox({ bad, canMark, offered, busy, n, onMark }: {
-  bad: Wrong; canMark: boolean; offered: string; busy: boolean; n: number; onMark: (verdict: "wrong" | "fine" | "undone", account: string | null, one: boolean) => void;
+function WrongBox({ bad, canMark, offered, busy, n, onAsBooked, onMark }: {
+  bad: Wrong; onAsBooked?: (one: boolean) => void; canMark: boolean; offered: string; busy: boolean; n: number; onMark: (verdict: "wrong" | "fine" | "undone", account: string | null, one: boolean) => void;
 }) {
   const { t } = useI18n();
   const [account, setAccount] = useState(bad.correct ?? offered);
@@ -478,7 +501,8 @@ function WrongBox({ bad, canMark, offered, busy, n, onMark }: {
   const ready = isAccount(account) && account !== bad.booked.account && account !== bad.correct;
   return (
     <div className={"inv-wrong" + (bad.state === "check" ? " check" : "")}>
-      <div><b>{t(bad.state === "check" ? "inv_check" : "inv_wrong")}.</b> {t("inv_wrong_was")}: <Account no={bad.booked.account} />{bad.state !== "check" || !bad.basis ? ", " : ". "}
+      <div><b>{t(bad.state === "check" ? "inv_check" : bad.product ? "inv_wrong_both" : "inv_wrong")}.</b> {t("inv_wrong_was")}: <Account no={bad.booked.account} />{bad.state !== "check" || !bad.basis ? ", " : ". "}
+        {bad.product && <>{t("inv_wrong_product")}: <b>{bad.product.name || bad.product.id}</b>, </>}
         {bad.state !== "check" ? <>{t("inv_wrong_right")}: {bad.correct ? <Account no={bad.correct} /> : <b className="inv-why off">{t("inv_wrong_missing")}</b>}</>
           : bad.basis ? t("inv_check_usual").replace("{all}", String(bad.basis.all)).replace("{n}", String(bad.basis.n)).replace("{x}", () => bad.correct!)
           : <>{t("inv_wrong_right")}: {bad.correct ? <Account no={bad.correct} /> : t("inv_wrong_missing")}. {t("inv_check_known")}</>}</div>
@@ -491,8 +515,8 @@ function WrongBox({ bad, canMark, offered, busy, n, onMark }: {
         <span className="inv-acct-name" aria-live="polite">{accountName(account)}</span>
         <button className="inv-btn" disabled={busy || !ready}>{many("inv_wrong_save")}</button>
         {n > 1 && <button type="button" className="inv-btn" disabled={busy || !ready} onClick={() => onMark("wrong", account, true)}>{t("inv_only_this")}</button>}
-        <button type="button" className="inv-link" disabled={busy} onClick={() => onMark("undone", null, false)}>{many("inv_wrong_undo")}</button>
-        {n > 1 && <button type="button" className="inv-link" disabled={busy} onClick={() => onMark("undone", null, true)}>{t("inv_wrong_undo_one")}</button>}
+        <button type="button" className="inv-link" disabled={busy} onClick={() => (onAsBooked ? onAsBooked(false) : onMark("undone", null, false))}>{many(onAsBooked ? "inv_ok_booked" : "inv_wrong_undo")}</button>
+        {n > 1 && <button type="button" className="inv-link" disabled={busy} onClick={() => (onAsBooked ? onAsBooked(true) : onMark("undone", null, true))}>{t(onAsBooked ? "inv_ok_booked_one" : "inv_wrong_undo_one")}</button>}
       </form>}
     </div>
   );

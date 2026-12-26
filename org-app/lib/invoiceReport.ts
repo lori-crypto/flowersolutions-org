@@ -4,17 +4,17 @@ import type { loadedMonths, WrongMonth, WrongRow } from "./invoiceWrong.ts";
 import type { Row, Sheet } from "./xlsx.ts";
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
-const HEAD = ["Furnizor", "Serie/număr", "Dată", "Text", "Produs", "Net", "TVA", "Cont înregistrat", "Cont corect", "Observații"];
-const WIDTHS = [32, 18, 12, 44, 34, 12, 12, 16, 16, 20];
+const HEAD = ["Furnizor", "Serie/număr", "Dată", "Text", "Produs înregistrat", "Produs corect", "Net", "TVA", "Cont înregistrat", "Cont corect", "Observații"];
+const WIDTHS = [32, 18, 12, 44, 34, 34, 12, 12, 16, 16, 42];
 const MISSING = "lipsește", CHECK = "de verificat";
 
 function lineRow({ inv, line, wrong: w }: WrongRow): Row {
   const vat = line.vat_treatment === "reverse" ? 0 : r2(line.net * line.vat_rate / 100); // reverse charge: none on the invoice
-  const note = w.state === "check" ? CHECK : w.correct ? "" : "cont corect lipsă";
+  const note = w.state === "check" ? CHECK : (w.product ? "produs și cont greșit" : "cont greșit") + (w.correct ? "" : ", cont corect lipsă");
   return {
-    look: note ? "mark" : undefined,
+    look: w.state === "check" || !w.correct ? "mark" : undefined, // something is still open on it
     cells: [inv.inv_suppliers.name, `${inv.series} ${inv.number}`.trim(), { date: inv.doc_date }, line.text, w.booked.product_name || w.booked.product_id,
-      line.net, vat, w.booked.account, w.correct ?? "", note],
+      w.product ? w.product.name || w.product.id : "", line.net, vat, w.booked.account, w.correct ?? "", note],
   };
 }
 

@@ -2,7 +2,7 @@
 // Pure code. The marks are in inv_account_marks (sql/58); everything else is computed from the loaded invoices.
 import { isGoods, isImportRounding } from "./invoiceEngine.ts";
 import type { Booked } from "./invoiceTrial.ts";
-import type { InvoiceRow, LineRow, TrialData } from "./invoices.ts";
+import type { Decision, InvoiceRow, LineRow, TrialData } from "./invoices.ts";
 
 export type Mark = {
   id: number; line_id: string; verdict: "wrong" | "fine" | "undone"; correct_account: string | null;
@@ -11,6 +11,7 @@ export type Mark = {
 /** marked: the person's mark; decided: an ordinary decision on another account; check: only the machine's suspicion. */
 export type Wrong = {
   state: "marked" | "decided" | "check"; booked: Booked; correct: string | null;
+  product?: { id: string; name: string | null }; // the right one, where the product was wrong too
   basis?: { n: number; all: number }; // of a suspicion: on n of the product's other `all` invoices it went to `correct`
 };
 type Data = Pick<TrialData, "invoices" | "proposals" | "decisions" | "marks">;
@@ -19,15 +20,17 @@ const USUAL_INVOICES = 5, USUAL_SHARE = 0.8; // measured on 2026: 25 lines of th
 const pair = (product: string, account: string) => product + "|" + account;
 export const isAccount = (s: string) => /^[0-9.]{3,17}$/.test(s);
 
+const otherProduct = (d: Decision | undefined, booked: string) => (d && d.product_id !== booked ? { product: { id: d.product_id, name: d.product_name } } : {});
+
 /** What the person said about a line, when it was booked wrong. */
 function said(line: string, data: Data, booked: Booked): Wrong | null {
   const mark = data.marks?.get(line), decision = data.decisions.get(line);
   if (mark?.verdict === "wrong") {
     if (mark.correct_account === booked.account) return null; // corrected in NEXUS since then
     const correct = mark.correct_account ?? (decision && decision.account !== mark.booked_account ? decision.account : null);
-    return { state: "marked", correct, booked: { product_id: mark.product_id, product_name: mark.product_name ?? "", account: mark.booked_account } };
+    return { state: "marked", correct, ...otherProduct(decision, mark.product_id), booked: { product_id: mark.product_id, product_name: mark.product_name ?? "", account: mark.booked_account } };
   }
-  return decision && decision.account !== booked.account ? { state: "decided", correct: decision.account, booked } : null;
+  return decision && decision.account !== booked.account ? { state: "decided", correct: decision.account, booked, ...otherProduct(decision, booked.product_id) } : null;
 }
 
 /** Every line of the loaded invoices that was, or may have been, booked to a wrong account. */
@@ -42,7 +45,7 @@ export function wrongLines(data: Data): Map<string, Wrong> {
     if (w) {
       out.set(line.id, w);
       const k = pair(w.booked.product_id, w.booked.account);
-      if (w.state === "marked" || data.decisions.get(line.id)!.product_id === booked.product_id) known.set(k, w.correct ?? known.get(k) ?? null);
+      if (!w.product) known.set(k, w.correct ?? known.get(k) ?? null);
       continue;
     }
     if (!booked.product_id || isGoods(booked.account) || isImportRounding(line.text)) continue;
@@ -65,16 +68,16 @@ export function wrongLines(data: Data): Map<string, Wrong> {
 }
 
 /** The account to offer for a wrong line: the product's usual one, else the machine's; empty when neither says anything else. */
-export function offerAccount(line: string, data: Data & Pick<TrialData, "usual">, w: Pick<Wrong, "booked" | "correct">): string {
-  return [w.correct, data.usual.get(w.booked.product_id), data.proposals.get(line)?.account].find(a => a && a !== w.booked.account) ?? "";
+export function offerAccount(line: string, data: Data & Pick<TrialData, "usual">, w: Pick<Wrong, "booked" | "correct" | "product">): string {
+  return [w.correct, data.usual.get(w.product?.id ?? w.booked.product_id), data.proposals.get(line)?.account].find(a => a && a !== w.booked.account) ?? "";
 }
 
-/** The other lines of the invoice with the same wording and the same real booking, where the same mark stands (or none).
+/** The other lines of the invoice with the same wording and the same real booking, where the same mark and right product stand (or none).
  *  A line without a text stands alone, and so does one already decided to another account. */
 export function sameMarked(l: LineRow, lines: LineRow[], data: Data): LineRow[] {
   const key = (x: LineRow) => {
     const b = data.proposals.get(x.id)?.similar_to.booked, m = data.marks?.get(x.id), d = data.decisions.get(x.id), wrong = m?.verdict === "wrong";
-    return b?.account && (wrong || !d || d.account === b.account) ? [x.text_norm, x.vat_treatment, b.product_id, b.account, wrong, wrong && m.correct_account].join("|") : null;
+    return b?.account && (wrong || !d || d.account === b.account) ? [x.text_norm, x.vat_treatment, b.product_id, b.account, wrong, wrong && m.correct_account, wrong && otherProduct(d, m.product_id).product?.id].join("|") : null;
   };
   const k = key(l);
   return l.text_norm.trim() && k ? lines.filter(x => x.id !== l.id && key(x) === k) : [];

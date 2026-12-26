@@ -61,6 +61,22 @@ test("lines marked together: same text, same booking, same mark", () => {
   const lines = d.invoices[0].inv_lines, of = k => sameMarked(lines[k], lines, d).map(l => +l.id.slice(2));
   assert.deepEqual([of(0), of(4), of(6), of(8), of(9), of(2)], [[1, 7, 11], [5], [], [], [], []]);
 });
+test("the product was wrong too: decided or marked, and the pair is not carried over to other lines", () => {
+  const right = d => Object.fromEntries([...wrongLines(d)].map(([id, w]) => [id, [w.state, w.product?.id, w.correct].join()]));
+  const other = ["2026-10-02", { a: "627" }];
+  for (const [said, is] of [[{ d: "624", dp: "Q" }, "decided,Q,624"], [{ m: "wrong", c: "624", d: "624", dp: "Q" }, "marked,Q,624"], [{ m: "wrong", d: "624", dp: "Q" }, "marked,Q,624"], [{ m: "wrong", d: "627", dp: "Q" }, "marked,Q,"]])
+    assert.deepEqual(right(make(["2026-11-02", { a: "627", ...said }], other)), { "0.0": is }, "only itself: " + is);
+  for (const said of [{ d: "624" }, { m: "wrong", c: "624", d: "624" }])
+    assert.equal(right(make(["2026-11-02", { a: "627", ...said }], other))["1.0"], "check,,624", "the same product: carried over as before");
+  assert.deepEqual(right(make(["2026-11-02", { a: "627", m: "undone", d: "627", dp: "Q" }], other)), {}, "only the product was wrong: not on this list");
+  const d = make(["2026-11-02", { a: "627", m: "wrong", d: "627", dp: "Q" }]); d.usual.set("P", "624").set("Q", "605");
+  assert.equal(offerAccount("0.0", d, wrongLines(d).get("0.0")), "605", "the usual account of the right product");
+});
+test("marked lines with another right product do not go together", () => {
+  const M = { a: "627", t: "Transport", m: "wrong", c: "624" }, d = make(["2026-11-02", M, { ...M, d: "624", dp: "Q" }, { ...M, d: "627" }, { ...M, d: "624", dp: "Q" }]);
+  const lines = d.invoices[0].inv_lines, of = k => sameMarked(lines[k], lines, d).map(l => +l.id.slice(2));
+  assert.deepEqual([of(0), of(1)], [[2], [3]]);
+});
 test("a marked line waits for nothing, and its invoice goes where the other lines put it", () => {
   const see = (...lines) => { const d = make(["2026-11-02", ...lines]), i = d.invoices[0]; return [groupOf(i, d), waiting(i, d), lineKind(i.inv_lines[0], d), differs(i.inv_lines[0], d)].join(" "); };
   const M = { a: "627", o: "628", m: "wrong" };
