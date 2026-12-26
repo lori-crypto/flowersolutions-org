@@ -12,6 +12,8 @@ test("a sub-account without its own name takes its parent's", () => {
   assert.equal(accountName("628.02"), "Alte cheltuieli cu serviciile executate de terți");
   assert.equal(accountName("473.01"), "Decontări din operațiuni în curs de clarificare");
   assert.equal(accountName("624"), "Cheltuieli cu transportul de bunuri și personal");
+  assert.equal(accountName("6123"), "Cheltuieli cu chiriile");
+  assert.equal(accountName("618.01"), "Cheltuieli de consultanță");
 });
 
 test("NEXUS's name for one sub-account is not lent to its neighbours", () => {
@@ -20,7 +22,7 @@ test("NEXUS's name for one sub-account is not lent to its neighbours", () => {
 });
 
 test("no name is made up", () => {
-  for (const a of ["6123", "618", "618.01", "371", "62", "", ".", "constructor"]) assert.equal(accountName(a), "", a);
+  for (const a of ["371", "371.02", "612", "62", "", ".", "constructor"]) assert.equal(accountName(a), "", a);
 });
 
 test("spaces in the number do not matter", () => {

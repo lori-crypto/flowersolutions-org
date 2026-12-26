@@ -58,6 +58,10 @@ const STANDARD: Record<string, string> = {
   "666": "Cheltuieli privind dobânzile",
   "668": "Alte cheltuieli financiare",
   "767": "Venituri din sconturi obținute",
+  // Not on the map: 6123 and 618 came with OMF 2649/2023, which changed OMFP 1802/2014. The names were taken from
+  // several professional sites that agree (web search, 2026-12-26); the official text itself was not opened.
+  "6123": "Cheltuieli cu chiriile",
+  "618": "Cheltuieli de consultanță",
 };
 
 const own = (list: Record<string, string>, key: string) => (Object.hasOwn(list, key) ? list[key] : "");
