@@ -1,13 +1,15 @@
 // Browser side of the invoice proposals (56928d9c): every read and write goes with the signed-in person's own rights.
 import { supabase } from "./supabaseClient";
-import type { Company, Reason, Similar } from "./invoiceEngine";
+import type { Company, Place, Reason, Similar } from "./invoiceEngine";
 import type { Booked } from "./invoiceTrial";
 
 export type Decision = { id: number; line_id: string; product_id: string; product_name: string | null; account: string };
 export type ProposalRow = {
   id: number; line_id: string; green: boolean; source: "rule" | "history" | "tip" | null; rule_id: string | null;
   product_id: string | null; product_name: string | null; account: string | null; reasons: Reason[];
-  similar_to: Similar & { booked?: Booked }; // booked: the trial only, missing on rows stored before 2026-12-25
+  // booked: the trial only, missing on rows stored before 2026-12-25. Rows stored before 2026-12-26 have textTargets
+  // (the same wording only, no dates) instead of places.
+  similar_to: Partial<Similar> & { booked?: Booked; textTargets?: Omit<Place, "last">[] };
 };
 export type LineRow = {
   id: string; line_no: number; text: string; text_norm: string; net: number; vat_rate: number; vat_treatment: "normal" | "reverse";

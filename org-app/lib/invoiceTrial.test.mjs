@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { bookedInvoices, productList } from "./invoiceNexus.ts";
-import { planTrial, storedLine, sameProposal, bookedAs, sameBooked } from "./invoiceTrial.ts";
+import { planTrial, storedLine, sameProposal, bookedAs, sameBooked, samePlaces } from "./invoiceTrial.ts";
 
 let n = 0;
 const head = (day, o = {}) => ({ id_document: `D${++n}`, id_extern: "", cif_furnizor: "RO 111", id_furnizor: 7, den_furnizor: " Furnizor SRL ", serie_document: "A", numar_document: String(n),
@@ -36,6 +36,23 @@ test("each trial invoice sees only what was entered before it", () => {
   assert.deepEqual(planTrial(b, "2026-03", [])[0].proposal.status, "yellow");
   const credit = bookedInvoices("fs", ...book(["2026-04-06", { tip_document: "Factura storno" }]));
   assert.equal(planTrial(credit, "2026-04", []).length, 0);
+});
+
+test("the invoice at hand is not in its own list of earlier places", () => {
+  const [heads, lines] = book("2026-01-05", "2026-02-05", "2026-04-05", "2026-04-20");
+  lines[2].id_produs = "OWN"; lines[2].cont_produs = "611.02";
+  const t = planTrial(bookedInvoices("fs", heads, lines), "2026-04", []);
+  assert.deepEqual(t[0].similar[0].places.map(p => [p.productId, p.invoices, p.last]), [["P1", 2, "2026-02-05"]]);
+  assert.deepEqual(t[1].similar[0].places.map(p => p.productId), ["P1", "OWN"]); // the next one may know it
+});
+
+test("a stored list of places is renewed only when it differs, and when there is none yet", () => {
+  const now = planTrial(bookedInvoices("fs", ...book("2026-01-05", "2026-04-05")), "2026-04", [])[0].similar[0], copy = JSON.parse(JSON.stringify(now));
+  assert.ok(samePlaces(copy, now));
+  assert.ok(!samePlaces(undefined, now));
+  assert.ok(!samePlaces({ latest: now.latest, textTargets: [] }, now)); // stored by the version before
+  assert.ok(!samePlaces({ ...copy, basis: "vat" }, now) && !samePlaces({ ...copy, placeCount: 2 }, now) && !samePlaces({ ...copy, places: [] }, now));
+  for (const o of [{ productId: "x" }, { productName: "x" }, { account: "x" }, { invoices: 9 }, { last: "x" }]) assert.ok(!samePlaces({ ...copy, places: [{ ...copy.places[0], ...o }] }, now));
 });
 
 test("a rule made in the trial counts, and what is stored of a line follows the invoice too", () => {

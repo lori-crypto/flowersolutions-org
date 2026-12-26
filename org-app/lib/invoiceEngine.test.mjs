@@ -274,16 +274,29 @@ test("a rule made in the trial counts only in a trial, and there before the live
   assert.equal(propose(inv, { history: h, rules: [live], trial: true }).lines[0].ruleId, "LIVE");
 });
 
-test("similar bookings: the three latest invoices, and every product the wording ever went to", () => {
+test("similar bookings: the three latest invoices, and every place the wording ever went to", () => {
   const h = new History(), named = { ...RENT, productName: "RENT" };
   [["2025-10-01", named], ["2025-11-01", named], ["2025-12-01", FUEL], ["2026-01-01", named]].forEach(([date, target], n) =>
     h.add(invoice([[`Chirie luna ${n + 1}`, 100 + n, target], [`Chirie luna ${n + 1}`, 10, target]], { id: `B${n}`, date })));
   const s = h.similar({ company: "fs", supplierTaxId: "111" }, invoice([["CHIRIE LUNA 9", 100]]).lines[0]);
   assert.deepEqual(s.latest.map(b => [b.invoiceId, b.productId]), [["B3", "P-RENT"], ["B2", "P-FUEL"], ["B1", "P-RENT"]]);
-  assert.deepEqual(s.textTargets.map(x => [x.productName, x.account, x.invoices]), [["RENT", "628.01", 3], ["", "6022.01", 1]]);
-  // no such wording: the supplier's bookings at the same rate are shown, but the wording itself has no past
+  assert.deepEqual([s.basis, s.placeCount, s.places.map(x => [x.productName, x.account, x.invoices, x.last])],
+    ["text", 2, [["RENT", "628.01", 3, "2026-01-01"], ["", "6022.01", 1, "2025-12-01"]]]);
+  // no such wording, or none at all: the supplier's bookings at the same rate, and it says so
   const other = h.similar({ company: "fs", supplierTaxId: "111" }, invoice([["Altceva", 100]]).lines[0]);
-  assert.deepEqual([other.latest.length, other.textTargets.length], [3, 0]);
+  assert.deepEqual([other.latest.length, other.basis, other.places], [3, "vat", s.places]);
+  assert.equal(h.similar({ company: "fs", supplierTaxId: "111" }, invoice([["", 100]]).lines[0]).basis, "vat");
+  assert.equal(h.similar({ company: "fs", supplierTaxId: "111" }, { ...invoice([["", 100]]).lines[0], vatRate: 11 }).basis, "supplier");
+  assert.deepEqual(h.similar({ company: "fs", supplierTaxId: "999" }, invoice([["Chirie", 100]]).lines[0]), { latest: [], basis: null, places: [], placeCount: 0 });
+});
+
+test("the places: ten at most, on equal counts the latest first, the last date is the invoice's and not the order of entry", () => {
+  const h = new History();
+  for (let n = 1; n <= 12; n++) h.add(invoice([["Diverse", 100 + n, { productId: `P${n}`, account: "3028" }]], { id: `B${n}`, date: `2026-01-${String(n).padStart(2, "0")}` }));
+  h.add(invoice([["Diverse", 50, { productId: "P1", account: "3028" }]], { id: "LATE", date: "2025-12-15" })); // entered last, dated first
+  const s = h.similar({ company: "fs", supplierTaxId: "111" }, invoice([["Diverse", 9]]).lines[0]);
+  assert.deepEqual([s.placeCount, s.places.length], [12, 10]);
+  assert.deepEqual(s.places.slice(0, 3).map(x => [x.productId, x.invoices, x.last]), [["P1", 2, "2026-01-01"], ["P12", 1, "2026-01-12"], ["P11", 1, "2026-01-11"]]);
 });
 
 // ── Goods (371): not a question ──────────────────────────────

@@ -117,11 +117,16 @@ export function vatRatesOn(date: string): number[] {
 type Booking = { invoiceId: string; target: Target; vatTreatment: VatTreatment; date: string; text: string; productName: string };
 type Seen = { id: string; full: string; digits: string; date: string; gross: number; viaWebshop: boolean };
 
-/** What the screen shows next to a line: the latest bookings like it, and every target its wording ever had. */
+/** Where lines like this one went: on how many invoices, and the date of the latest. */
+export type Place = { productId: string; productName: string; account: string; invoices: number; last: string };
+/** What the screen shows next to a line. Both lists come from the same bookings, the closest ones there are. */
 export type Similar = {
   latest: { invoiceId: string; date: string; text: string; productId: string; productName: string; account: string }[];
-  textTargets: { productId: string; productName: string; account: string; invoices: number }[];
+  basis: "text" | "vat" | "supplier" | null; // the same wording, or only the supplier's lines with this VAT rate, or any of its lines
+  places: Place[];            // most frequent first, at most PLACES_SHOWN
+  placeCount: number;         // how many there are in all
 };
+const PLACES_SHOWN = 10;
 
 const same = (a: Target, b: Target) => a.productId === b.productId && a.account === b.account;
 
@@ -159,21 +164,24 @@ export class History {
   }
 
   similar(inv: { company: Company; supplierTaxId: string }, line: InvoiceLine, count = 3): Similar {
-    const keys = lineKeys(supplierKey(inv), line);
-    const list = keys.map(k => this.bookings(k)).find(b => b.length) ?? [];
+    const keys = lineKeys(supplierKey(inv), line), at = keys.findIndex(k => this.bookings(k).length);
+    const list = at < 0 ? [] : this.bookings(keys[at]);
     const latest = new Map<string, Booking>(); // one line per invoice
     for (const b of [...list].reverse()) if (latest.size < count && !latest.has(b.invoiceId)) latest.set(b.invoiceId, b);
-    const targets = new Map<string, { last: Booking; invoices: Set<string> }>();
-    if (normText(line.text)) for (const b of this.bookings(keys[0])) {
+    const places = new Map<string, { of: Booking; last: string; invoices: Set<string> }>();
+    for (const b of list) {
       const k = `${b.target.productId}|${b.target.account}`;
-      const t = targets.get(k) ?? { last: b, invoices: new Set() };
-      t.last = b; t.invoices.add(b.invoiceId);
-      targets.set(k, t);
+      const p = places.get(k) ?? { of: b, last: b.date, invoices: new Set() };
+      p.of = b; p.invoices.add(b.invoiceId);
+      if (b.date > p.last) p.last = b.date; // the bookings stand in the order of entry, not of the invoice dates
+      places.set(k, p);
     }
     return {
       latest: [...latest.values()].map(b => ({ invoiceId: b.invoiceId, date: b.date, text: b.text, productName: b.productName, ...b.target })),
-      textTargets: [...targets.values()].map(t => ({ productName: t.last.productName, ...t.last.target, invoices: t.invoices.size }))
-        .sort((a, b) => b.invoices - a.invoices),
+      basis: at < 0 ? null : (["supplier", "vat", "text"] as const)[keys.length - 1 - at],
+      places: [...places.values()].map(p => ({ productName: p.of.productName, ...p.of.target, invoices: p.invoices.size, last: p.last }))
+        .sort((a, b) => b.invoices - a.invoices || (a.last < b.last ? 1 : a.last > b.last ? -1 : 0)).slice(0, PLACES_SHOWN),
+      placeCount: places.size,
     };
   }
 }

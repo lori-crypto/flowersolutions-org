@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { supabase, withAuthRetry, signOutAndGo } from "@/lib/supabaseClient";
 import { useI18n } from "@/lib/i18n";
 import { TopNav, fetchMyCaps, capHas, routeForCaps, NoAccessScreen } from "@/lib/TopNav";
-import type { Company, Reason } from "@/lib/invoiceEngine";
+import type { Company, Place, Reason } from "@/lib/invoiceEngine";
 import { accountName } from "@/lib/invoiceAccounts";
 import { groupOf, lineKind, isMissed, differs, type Group, type LineKind } from "@/lib/invoiceGroups";
 import {
@@ -155,6 +155,17 @@ function Account({ no }: { no: string }) {
   return <span className="inv-acct"><b>{no}</b>{name && " " + name}</span>;
 }
 
+function Places({ list, count }: { list: (Omit<Place, "last"> & { last?: string })[]; count: number }) {
+  const { t } = useI18n();
+  return (
+    <ul>
+      {list.map(x => <li key={x.productId + "|" + x.account}><Target name={x.productName} id={x.productId} account={x.account} />{" "}
+        {t("inv_times").replace("{n}", String(x.invoices))}{x.last && ", " + t("inv_last").replace("{d}", x.last)}</li>)}
+      {count > list.length && <li className="muted">{t("inv_places_more").replace("{n}", String(count - list.length))}</li>}
+    </ul>
+  );
+}
+
 type Act = (fn: () => Promise<unknown>) => Promise<void>;
 function Invoice({ inv, data, company, busy, act }: { inv: InvoiceRow; data: TrialData; company: Company; busy: boolean; act: Act }) {
   const { t } = useI18n();
@@ -198,7 +209,10 @@ function Line({ line, head, proposal: p, decision, kind, off, asked, rule, compa
   const quiet = kind === "goods" || kind === "rounding"; // nothing to decide
   const wrong = kind === "missed" && off; // goods, but tipped elsewhere: "Good" would only store the mistake
   const booked = p?.similar_to.booked;
-  const targets = p?.similar_to.textTargets ?? [], latest = p?.similar_to.latest ?? [];
+  const past = p?.similar_to, latest = past?.latest ?? [], places = past?.places ?? past?.textTargets ?? [];
+  const sameText = past?.places ? past.basis === "text" : places.length > 0;
+  const warn = !decision && !quiet && sameText && places.length > 1; // then the list stands in the open, not in the fold
+  const list = <Places list={places} count={past?.placeCount ?? places.length} />;
 
   return (
     <div className="inv-line">
@@ -223,11 +237,12 @@ function Line({ line, head, proposal: p, decision, kind, off, asked, rule, compa
         <button className="inv-link" disabled={busy} onClick={() => act(() => undoRule(rule.id))}>{t("inv_rule_undo")}</button>
       </div>}
 
-      {!decision && !quiet && targets.length > 1 && <div className="inv-note warn">{t("inv_targets")}
-        <ul>{targets.map(x => <li key={x.productId + x.account}><Target name={x.productName} id={x.productId} account={x.account} /> {t("inv_times").replace("{n}", String(x.invoices))}</li>)}</ul>
-      </div>}
-      {p && <details className="inv-past"><summary>{t("inv_latest")}</summary>
-        {latest.length ? <ul>{latest.map(x => <li key={x.invoiceId}><span className="muted">{x.date}</span> {x.text || "–"} → <Target name={x.productName} id={x.productId} account={x.account} /></li>)}</ul>
+      {warn && <div className="inv-note warn">{t("inv_targets")}{list}</div>}
+      {p && <details className="inv-past"><summary>{t("inv_past")}</summary>
+        {warn ? <p className="muted">{t("inv_places_above")}</p>
+          : places.length > 0 && <>{t(sameText ? "inv_places_text" : line.text.trim() ? "inv_places_other" : "inv_places_blank")}{list}</>}
+        {!past?.places && latest.length > 0 && <p className="muted">{t("inv_places_later")}</p>}
+        {latest.length ? <>{t("inv_latest")}<ul>{latest.map(x => <li key={x.invoiceId}><span className="muted">{x.date}</span> {x.text || "–"} → <Target name={x.productName} id={x.productId} account={x.account} /></li>)}</ul></>
           : <p className="muted">{t("inv_no_latest")}</p>}
       </details>}
 

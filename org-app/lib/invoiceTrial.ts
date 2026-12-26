@@ -17,6 +17,14 @@ export const bookedAs = (l: BookedInvoice["lines"][number]): Booked => ({ produc
 export const sameBooked = (a: Booked | null | undefined, b: Booked) =>
   !!a && a.product_id === b.product_id && a.product_name === b.product_name && a.account === b.account;
 
+/** The stored list of earlier places is the one the history gives now. Rows stored before 2026-12-26 have none. */
+export const samePlaces = (a: Partial<Similar> | undefined, b: Similar) =>
+  !!a?.places && a.basis === b.basis && a.placeCount === b.placeCount && a.places.length === b.places.length
+  && a.places.every((p, i) => {
+    const q = b.places[i];
+    return p.productId === q.productId && p.productName === q.productName && p.account === q.account && p.invoices === q.invoices && p.last === q.last;
+  });
+
 // NEXUS keeps rounded unit prices, so replayed totals may be off by up to 0.05
 const TOLERANCE = 0.05;
 

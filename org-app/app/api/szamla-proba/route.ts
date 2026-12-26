@@ -3,8 +3,8 @@ import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { nexusAccess, nexusRead } from "@/lib/nexusRead";
 import { bookedInvoices, productList, type NexusRow } from "@/lib/invoiceNexus";
-import { planTrial, storedLine, sameProposal, bookedAs, sameBooked, type Booked, type StoredProposal } from "@/lib/invoiceTrial";
-import { normText, type Rule } from "@/lib/invoiceEngine";
+import { planTrial, storedLine, sameProposal, bookedAs, sameBooked, samePlaces, type Booked, type StoredProposal } from "@/lib/invoiceTrial";
+import { normText, type Rule, type Similar } from "@/lib/invoiceEngine";
 
 // Számla-javaslat PRÓBA (56928d9c): egy hónap régi, már könyvelt számláira újra javaslatot tesz.
 // A NEXUS-ból csak olvas, oda semmit nem ír. A saját inv_ tábláinkba ír, source = 'trial'.
@@ -118,7 +118,7 @@ export async function POST(req: NextRequest) {
     const invoiceOf = new Map(haveLines.map(l => [l.id, l.invoice_id]));
     const decided = new Set((await byIds<{ line_id: string }>(lineIds, (part, a, b) => db.from("inv_decisions").select("line_id, id").in("line_id", part).order("id").range(a, b))).map(d => d.line_id));
     const touched = new Set([...decided].map(id => invoiceOf.get(id))); // a person worked on it: it stays in sight
-    type Stored = StoredProposal & { id: number; line_id: string; product_name: string | null; similar_to: { booked?: Booked } };
+    type Stored = StoredProposal & { id: number; line_id: string; product_name: string | null; similar_to: Partial<Similar> & { booked?: Booked } };
     const latest = new Map<string, Stored>();
     for (const p of await byIds<Stored>(lineIds, (part, a, b) =>
       db.from("inv_proposals").select("line_id, id, green, source, rule_id, product_id, product_name, account, reasons, similar_to").in("line_id", part).order("id").range(a, b))) latest.set(p.line_id, p);
@@ -131,11 +131,12 @@ export async function POST(req: NextRequest) {
       p.lines.forEach((l, k) => {
         const line_id = lineId.get(`${inv.id}|${k + 1}`), now = storedLine(p, l), old = line_id ? latest.get(line_id) : undefined;
         if (!line_id) return;
-        const booked = bookedAs(b.inv.lines[k]), known = sameBooked(old?.similar_to.booked, booked);
-        if (closed || decided.has(line_id)) { // what the person saw stays, only the real booking is added to it
+        const booked = bookedAs(b.inv.lines[k]), { basis, places, placeCount } = similar[k];
+        const known = sameBooked(old?.similar_to.booked, booked) && samePlaces(old?.similar_to, similar[k]);
+        if (closed || decided.has(line_id)) { // the proposal the person saw stays, only the real booking and the earlier places are added to it
           if (old && !known) proposals.push({
             line_id, green: old.green, source: old.source, rule_id: old.rule_id, product_id: old.product_id, account: old.account, reasons: old.reasons,
-            product_name: old.product_name, similar_to: { ...old.similar_to, booked },
+            product_name: old.product_name, similar_to: { ...old.similar_to, basis, places, placeCount, booked },
           });
           return;
         }

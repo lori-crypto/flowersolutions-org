@@ -734,6 +734,7 @@ body.editing .hint{display:block}
 .inv-note.warn{color:#6b4e00}
 .inv-note ul,.inv-past ul{margin:4px 0 0; padding-left:18px}
 .inv-past{margin-top:6px; font-size:12.5px}
+.inv-past ul{margin-bottom:7px}
 .inv-past summary{cursor:pointer; color:var(--muted); padding:3px 0}
 .inv-acts{display:flex; gap:8px; flex-wrap:wrap; margin-top:8px}
 .inv-find{margin-top:8px; padding:10px; border:1px solid var(--line); border-radius:8px}
