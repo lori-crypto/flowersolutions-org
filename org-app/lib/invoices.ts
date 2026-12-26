@@ -3,6 +3,7 @@ import { supabase, withAuthRetry } from "./supabaseClient";
 import type { Company, Place, Reason, Similar } from "./invoiceEngine";
 import type { Booked } from "./invoiceTrial";
 import { decideEach, type Saved } from "./invoiceDecide";
+import type { Mark } from "./invoiceWrong";
 
 export type Decision = { id: number; line_id: string; product_id: string; product_name: string | null; account: string };
 export type ProposalRow = {
@@ -28,14 +29,16 @@ export type RuleRow = {
 export type ProductRow = { product_id: string; name: string; account: string; used: number };
 export type TrialData = {
   invoices: InvoiceRow[]; proposals: Map<string, ProposalRow>; decisions: Map<string, Decision>; rules: RuleRow[];
+  marks: Map<string, Mark> | null; // the latest per line; null: sql/58 has not been run yet, so there is nothing to mark with
+  usual: Map<string, string>;      // product -> the account it was booked to most often
 };
 
-type Page = PromiseLike<{ data: unknown; error: { message: string } | null }>;
+type Page = PromiseLike<{ data: unknown; error: { message: string; code?: string } | null }>;
 async function all<T>(page: (from: number, to: number) => Page): Promise<T[]> {
   const out: T[] = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await page(from, from + 999);
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(error.message, { cause: error.code });
     out.push(...(data as T[]));
     if ((data as T[]).length < 1000) return out;
   }
@@ -49,13 +52,18 @@ async function perLine<T extends { line_id: string }>(ids: string[], q: (part: s
 }
 
 export async function loadTrial(company: Company): Promise<TrialData> {
-  const [invoices, rules] = await Promise.all([
+  const [invoices, rules, marks, products] = await Promise.all([
     all<InvoiceRow>((a, b) => supabase.from("inv_invoices")
       .select("id, status, series, number, doc_date, currency, net, vat, gross, reasons, inv_suppliers(id, name, tax_id_shown), inv_lines(id, line_no, text, text_norm, net, vat_rate, vat_treatment)")
       .eq("company", company).eq("source", "trial").order("doc_date", { ascending: false }).order("id").range(a, b)),
     all<RuleRow>((a, b) => supabase.from("inv_rules")
       .select("id, kind, text_norm, product_id, product_name, account, trial, active, created_at, source_line_id, inv_suppliers!inner(id, name, company)")
       .eq("inv_suppliers.company", company).eq("active", true).order("created_at", { ascending: false }).order("id").range(a, b)),
+    all<Mark>((a, b) => supabase.from("inv_account_marks")
+      .select("id, line_id, verdict, correct_account, product_id, product_name, booked_account").order("id").range(a, b))
+      .catch(e => { if (["PGRST205", "42P01"].includes(e.cause)) return null; throw e; }), // no such table yet
+    all<{ product_id: string; account: string }>((a, b) => supabase.from("inv_products")
+      .select("product_id, account").eq("company", company).order("product_id").range(a, b)),
   ]);
   for (const i of invoices) i.inv_lines.sort((a, b) => a.line_no - b.line_no);
   const ids = invoices.flatMap(i => i.inv_lines.map(l => l.id));
@@ -65,7 +73,10 @@ export async function loadTrial(company: Company): Promise<TrialData> {
     perLine<Decision>(ids, (p, a, b) => supabase.from("inv_decisions")
       .select("id, line_id, product_id, product_name, account").in("line_id", p).order("id").range(a, b)),
   ]);
-  return { invoices, rules, proposals, decisions };
+  return {
+    invoices, rules, proposals, decisions,
+    marks: marks && new Map(marks.map(m => [m.line_id, m])), usual: new Map(products.map(p => [p.product_id, p.account])),
+  };
 }
 
 export async function findProducts(company: Company, text: string): Promise<ProductRow[]> {
@@ -96,6 +107,11 @@ export function decideLines(lines: LineRow[], data: TrialData, pick: (l: LineRow
       return rows.map(r => r.line_id as string);
     }),
     (l, last) => withAuthRetry(() => decide(l, data.proposals.get(l.id)?.id ?? null, pick(l), last ? rule : null)), again);
+}
+/** All of them or none. What it was booked to is filled in by the database. */
+export async function markLines(marks: { line_id: string; verdict: Mark["verdict"]; correct_account: string | null }[]) {
+  const { error } = await supabase.from("inv_account_marks").insert(marks);
+  if (error) throw new Error(error.message);
 }
 /** "This is goods": from now on what this supplier sends is goods, except a wording that was booked elsewhere. */
 export async function markGoods(inv: InvoiceRow) {

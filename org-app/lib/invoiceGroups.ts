@@ -5,15 +5,17 @@ import type { InvoiceRow, LineRow, TrialData } from "./invoices.ts";
 import type { Booked } from "./invoiceTrial.ts";
 
 export type Group = "open" | "goods" | "green" | "done" | "other";
-/** goods: the machine knew it; missed: really booked as goods, but the machine would have asked. Neither needs a decision, nor does rounding. */
-export type LineKind = "decided" | "goods" | "missed" | "rounding" | "green" | "question";
+/** marked: said to be booked to a wrong account (lib/invoiceWrong.ts), nothing to decide on it any more.
+ *  goods: the machine knew it; missed: really booked as goods, but the machine would have asked. Neither needs a decision, nor does rounding. */
+export type LineKind = "decided" | "marked" | "goods" | "missed" | "rounding" | "green" | "question";
 
-type Stored = Pick<TrialData, "proposals" | "decisions">;
+type Stored = Pick<TrialData, "proposals" | "decisions"> & Partial<Pick<TrialData, "marks">>;
 type Line = Pick<LineRow, "id" | "text">;
 type Inv = Pick<InvoiceRow, "status"> & { inv_lines: Line[] };
 
 export function lineKind(l: Line, data: Stored): LineKind {
   if (data.decisions.has(l.id)) return "decided";
+  if (data.marks?.get(l.id)?.verdict === "wrong") return "marked";
   const p = data.proposals.get(l.id), booked = p?.similar_to.booked, proposed = !!p?.account && isGoods(p.account);
   if (p?.reasons.includes("goods")) return "goods";
   if (booked && isGoods(booked.account)) return p!.green && proposed ? "goods" : "missed";
@@ -36,7 +38,8 @@ export function groupOf(inv: Inv, data: Stored): Group {
   if (kinds.has("question")) return "open";
   if (kinds.has("green")) return "green";
   if (kinds.has("decided")) return "done"; // the table's own "decided" waits for every line, goods and rounding included
-  return kinds.has("goods") || kinds.has("missed") ? "goods" : "open";
+  if (kinds.has("goods") || kinds.has("missed")) return "goods";
+  return kinds.has("marked") ? "done" : "open"; // a marked line leaves the invoice where its other lines put it
 }
 
 /** In real life this goods invoice would have been a question. */
@@ -45,7 +48,7 @@ export const isMissed = (inv: Inv, data: Stored) => groupOf(inv, data) === "good
 /** What the screen shows of a line (a decision, or else the proposal) against the real booking. Which goods product it was does not matter. */
 export function differs(l: Line, data: Stored): boolean {
   const p = data.proposals.get(l.id), booked = p?.similar_to.booked, shown = data.decisions.get(l.id) ?? p, kind = lineKind(l, data);
-  if (!booked || kind === "rounding") return false;
+  if (!booked || kind === "rounding" || kind === "marked") return false;
   if (kind === "goods") return !isGoods(booked.account);
   if (!shown?.account || !shown.product_id) return false;
   if (isGoods(shown.account) && isGoods(booked.account)) return false;

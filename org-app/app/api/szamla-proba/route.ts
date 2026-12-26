@@ -19,11 +19,11 @@ const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 type Db = ReturnType<typeof supabaseAdmin>;
 
 /** All rows of a query, in pages; `ids` cut into groups, because they travel in the address. */
-async function all<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T[]> {
+async function all<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string; code?: string } | null }>): Promise<T[]> {
   const out: T[] = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await page(from, from + 999);
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(error.message, { cause: error.code });
     out.push(...(data as T[]));
     if ((data as T[]).length < 1000) return out;
   }
@@ -117,6 +117,10 @@ export async function POST(req: NextRequest) {
     const lineIds = haveLines.map(l => l.id);
     const invoiceOf = new Map(haveLines.map(l => [l.id, l.invoice_id]));
     const decided = new Set((await byIds<{ line_id: string }>(lineIds, (part, a, b) => db.from("inv_decisions").select("line_id, id").in("line_id", part).order("id").range(a, b))).map(d => d.line_id));
+    // a line marked as booked to a wrong account keeps the proposal it was marked with, like a decided one (sql/58; no such table yet: no marks)
+    const marks = await byIds<{ line_id: string; verdict: string }>(lineIds, (part, a, b) => db.from("inv_account_marks").select("line_id, verdict, id").in("line_id", part).order("id").range(a, b))
+      .catch(e => { if (["PGRST205", "42P01"].includes(e.cause)) return []; throw e; });
+    for (const [id, verdict] of new Map(marks.map(m => [m.line_id, m.verdict]))) if (verdict === "wrong") decided.add(id);
     const touched = new Set([...decided].map(id => invoiceOf.get(id))); // a person worked on it: it stays in sight
     type Stored = StoredProposal & { id: number; line_id: string; product_name: string | null; similar_to: Partial<Similar> & { booked?: Booked } };
     const latest = new Map<string, Stored>();

@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase, withAuthRetry, signOutAndGo } from "@/lib/supabaseClient";
 import { useI18n } from "@/lib/i18n";
@@ -7,9 +7,10 @@ import { TopNav, fetchMyCaps, capHas, routeForCaps, NoAccessScreen } from "@/lib
 import type { Company, Place, Reason } from "@/lib/invoiceEngine";
 import { accountName } from "@/lib/invoiceAccounts";
 import { groupOf, lineKind, isMissed, differs, waiting, sameAs, asBooked, allBooked, tellApart, type Group, type LineKind } from "@/lib/invoiceGroups";
+import { wrongLines, wrongMonths, offerAccount, sameMarked, isAccount, type Wrong } from "@/lib/invoiceWrong";
 import { readClosed, saveClosed } from "@/lib/invoiceFolds";
 import {
-  loadTrial, loadMonth, findProducts, decideLines, markGoods, undoRule, switchOff, makeLive,
+  loadTrial, loadMonth, findProducts, decideLines, markLines, markGoods, undoRule, switchOff, makeLive,
   type TrialData, type InvoiceRow, type LineRow, type Pick, type ProductRow, type ProposalRow, type Decision, type RuleRow,
 } from "@/lib/invoices";
 
@@ -27,7 +28,8 @@ export default function SzamlakPage() {
   const [month, setMonth] = useState(lastMonth);
   const [data, setData] = useState<TrialData | null>(null);
   const [tab, setTab] = useState<"list" | "rules">("list");
-  const [filter, setFilter] = useState<Group>("open");
+  const [filter, setFilter] = useState<Group | "wrong">("open");
+  const [period, setPeriod] = useState(""); // of the wrong accounts: a year or a month, by the date of the invoice
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set()); // invoice ids, both companies
   // What was worked on stays in the list it was opened from, until the person moves on. With `shut` it is finished: folded
   // here only, not among the closed ones the browser keeps.
@@ -86,7 +88,7 @@ export default function SzamlakPage() {
     let finished = false;
     const fresh = await refresh(company, d => {
       if (!at) return;
-      finished = at.goods ? !said?.bad : wait(data) > 0 && wait(d) === 0;
+      finished = !at.stay && (at.goods ? !said?.bad : wait(data) > 0 && wait(d) === 0);
       setHeld(now => new Map(now).set(at.inv, finished ? { shut: true, goods: at.goods } : now.get(at.inv) ?? {}));
     });
     if (finished && said?.bad) said = null; // the answer got lost, the saving did not
@@ -95,12 +97,19 @@ export default function SzamlakPage() {
     setBusy(false);
   };
 
+  const wrong = useMemo(() => (data ? wrongLines(data) : new Map<string, Wrong>()), [data]);
+  const months = useMemo(() => wrongMonths(data?.invoices ?? [], wrong), [data, wrong]);
+
   if (may === false) return <NoAccessScreen active="invoices" />;
   if (!may) return <div className="center-msg">{t("loading")}</div>;
 
   const count = (f: Group) => data?.invoices.filter(i => groupOf(i, data) === f).length ?? 0;
   const missed = data?.invoices.filter(i => isMissed(i, data)).length ?? 0;
-  const shown = data?.invoices.filter(i => groupOf(i, data) === filter || held.has(i.id)) ?? [];
+  const isWrong = (i: InvoiceRow) => i.inv_lines.some(l => wrong.has(l.id));
+  const sureN = months.reduce((s, m) => s + m.invoices.size, 0), checkN = (data?.invoices.filter(isWrong).length ?? 0) - sureN; // invoices; the second: with nothing but suspicions
+  const years = [...new Set(months.map(m => m.month.slice(0, 4)))], span = period && [...years, ...months.map(m => m.month)].includes(period) ? period : years[0] ?? "";
+  const listed = months.filter(m => m.month.startsWith(span)), checks = listed.flatMap(m => m.rows).filter(r => r.wrong.state === "check");
+  const shown = data?.invoices.filter(i => held.has(i.id) || (filter === "wrong" ? isWrong(i) && i.doc_date.startsWith(span) : groupOf(i, data) === filter)) ?? [];
   const isShut = (id: string) => held.get(id)?.shut ?? closed.has(id);
   const trialRules = data?.rules.filter(r => r.trial) ?? [];
   const fold = (ids: string[], shut: boolean) => {
@@ -110,6 +119,11 @@ export default function SzamlakPage() {
     setClosed(now => { const next = new Set(now); for (const id of kept) if (shut) next.add(id); else next.delete(id); return next; });
     saveClosed(company, kept, shut, data?.invoices.map(i => i.id) ?? []);
   };
+  const settle = (ask: string, verdict: "wrong" | "fine") => {
+    if (confirm(t(ask).replace("{n}", String(checks.length)))) act(() => markLines(checks.map(r => ({ line_id: r.line.id, verdict, correct_account: verdict === "wrong" ? r.wrong.correct : null }))));
+  };
+  const card = (i: InvoiceRow) => <Invoice key={i.id} inv={i} data={data!} wrong={wrong} only={filter === "wrong"} company={company} busy={busy} act={act}
+    shut={isShut(i.id)} held={held.get(i.id)} note={note?.inv === i.id ? note : null} onFold={shut => fold([i.id], shut)} />;
   const goLive = (ids: string[]) => act(async () => {
     if ((await makeLive(ids)).length) throw new Error(t("inv_rule_conflict"));
   });
@@ -158,15 +172,39 @@ export default function SzamlakPage() {
                   <button key={f} className={filter === f ? "on" : ""} onClick={() => { setFilter(f); moveOn(); }}>
                     {t("inv_f_" + f)} ({count(f)}{f === "goods" && missed > 0 ? ", " + t("inv_missed_n").replace("{n}", String(missed)) : ""})</button>
                 ))}
+                <button className={"bad" + (filter === "wrong" ? " on" : "")} onClick={() => { setFilter("wrong"); moveOn(); }}>
+                  {t("inv_f_wrong")} ({sureN}{checkN > 0 && ", " + t("inv_check_n").replace("{n}", String(checkN))})</button>
                 {shown.length > 0 && <div className="inv-folds">
                   <button className="inv-link" disabled={shown.every(i => isShut(i.id))} onClick={() => fold(shown.map(i => i.id), true)}>{t("inv_close_all")}</button>
                   <button className="inv-link" disabled={!shown.some(i => isShut(i.id))} onClick={() => fold(shown.map(i => i.id), false)}>{t("inv_open_all")}</button>
                 </div>}
               </div>
               {filter === "goods" && missed > 0 && <p className="muted inv-hint">{t("inv_missed_hint").replace("{n}", String(missed))}</p>}
+              {filter === "wrong" && <>
+                <p className="muted inv-hint">{t("inv_wrong_hint")}</p>
+                <Loaded invoices={data.invoices} year={span.slice(0, 4)} />
+                {months.length > 0 && <div className="inv-bar inv-hint"><label>{t("inv_period")}
+                  <select value={span} disabled={busy} onChange={e => { setPeriod(e.target.value); moveOn(); }}>
+                    {years.map(y => <optgroup key={y} label={y}>
+                      <option value={y}>{y}, {t("inv_whole_year")}</option>
+                      {months.filter(m => m.month.startsWith(y)).map(m => <option key={m.month} value={m.month}>{m.month}</option>)}
+                    </optgroup>)}
+                  </select></label>
+                  {data.marks && checks.length > 1 && <>
+                    <button className="inv-btn" disabled={busy} onClick={() => settle("inv_check_yes_sure", "wrong")}>{t("inv_check_yes_all").replace("{n}", String(checks.length))}</button>
+                    <button className="inv-btn" disabled={busy} onClick={() => settle("inv_check_no_sure", "fine")}>{t("inv_check_no_all").replace("{n}", String(checks.length))}</button>
+                  </>}
+                </div>}
+              </>}
               {!shown.length && <div className="center-msg">{t(data.invoices.length ? "inv_none" : "inv_no_data")}</div>}
-              {shown.map(i => <Invoice key={i.id} inv={i} data={data} company={company} busy={busy} act={act}
-                shut={isShut(i.id)} held={held.get(i.id)} note={note?.inv === i.id ? note : null} onFold={shut => fold([i.id], shut)} />)}
+              {filter !== "wrong" ? shown.map(card) : [...new Set(shown.map(i => i.doc_date.slice(0, 7)))].map(k => {
+                const m = months.find(x => x.month === k);
+                return <section key={k}>
+                  <h3 className="inv-h inv-month"><span>{new Date(k + "-15").toLocaleDateString(lang === "ro" ? "ro-RO" : "hu-HU", { year: "numeric", month: "long" })}</span>
+                    <span className="muted">{t("inv_wrong_sum").replace("{i}", String(m?.invoices.size ?? 0)).replace("{n}", String(m?.sure ?? 0)).replace("{s}", money(m?.net ?? 0))}{m && m.check > 0 && <> · {t("inv_check_sum").replace("{n}", String(m.check))}</>}</span></h3>
+                  {shown.filter(i => i.doc_date.startsWith(k)).map(card)}
+                </section>;
+              })}
             </>}
       </main>
     </>
@@ -201,9 +239,22 @@ function Places({ list, count }: { list: (Omit<Place, "last"> & { last?: string 
   );
 }
 
+/** Which invoices the list was made from, so that a month that was never loaded does not look like one without a mistake. */
+function Loaded({ invoices, year }: { invoices: InvoiceRow[]; year: string }) {
+  const { t } = useI18n();
+  const y = year || invoices[0]?.doc_date.slice(0, 4), now = new Date().toISOString().slice(0, 7);
+  if (!y) return null;
+  const all = Array.from({ length: 12 }, (_, k) => `${y}-${String(k + 1).padStart(2, "0")}`).filter(m => m <= now);
+  const n = (m: string) => invoices.filter(i => i.doc_date.startsWith(m)).length, none = all.filter(m => !n(m));
+  return <div className="inv-note inv-hint">
+    {t("inv_loaded_months")} {all.filter(m => n(m)).map(m => `${m} (${n(m)})`).join(", ") || "–"}.
+    {none.length > 0 && <> <b>{t("inv_not_loaded")} {none.join(", ")}.</b></>} {t("inv_loaded_late")}
+  </div>;
+}
+
 type Held = { shut?: boolean; goods?: boolean };
 type Said = { text: string; bad?: boolean };
-type At = { inv: string; line?: string; goods?: boolean }; // whose button it was; goods: "This is goods"
+type At = { inv: string; line?: string; goods?: boolean; stay?: boolean }; // whose button it was; goods: "This is goods"; stay: the invoice is not folded after it
 type Note = Said & At;
 type Act = (fn: () => Promise<Said | null | void>, at?: At) => Promise<void>;
 function Beside({ note }: { note: Note | null }) {
@@ -213,8 +264,9 @@ function Beside({ note }: { note: Note | null }) {
   return note && <div ref={at} className={"inv-msg" + (note.bad ? " bad" : "")} role="alert">{note.text}</div>;
 }
 
-function Invoice({ inv, data, company, busy, act, shut, held, note, onFold }: {
-  inv: InvoiceRow; data: TrialData; company: Company; busy: boolean; act: Act; shut: boolean; held?: Held; note: Note | null; onFold: (shut: boolean) => void;
+function Invoice({ inv, data, wrong, only, company, busy, act, shut, held, note, onFold }: {
+  inv: InvoiceRow; data: TrialData; wrong: Map<string, Wrong>; only: boolean; // only: the list of wrong accounts, the other lines are pale
+  company: Company; busy: boolean; act: Act; shut: boolean; held?: Held; note: Note | null; onFold: (shut: boolean) => void;
 }) {
   const { t } = useI18n();
   const [editing, setEditing] = useState<ReadonlySet<string>>(new Set()); // lines with the product search open
@@ -243,6 +295,8 @@ function Invoice({ inv, data, company, busy, act, shut, held, note, onFold }: {
     if (line) edit(line.id, false);
     return r.skipped ? { text: t("inv_skipped").replace("{n}", String(r.skipped)) } : null;
   }, { inv: inv.id, line: line?.id });
+  const mark = (lines: LineRow[], line: LineRow, verdict: "wrong" | "fine" | "undone", account: string | null = null) =>
+    act(() => markLines(lines.map(l => ({ line_id: l.id, verdict, correct_account: account }))), { inv: inv.id, line: line.id, stay: true });
   return (
     <section className={"inv-card " + group + (shut ? " shut" : "") + (ready ? " ready" : "")}>
       <div className="inv-head" ref={head} onClick={e => {
@@ -279,7 +333,9 @@ function Invoice({ inv, data, company, busy, act, shut, held, note, onFold }: {
         const decision = data.decisions.get(l.id);
         // a rule that came back after an undo carries this line too, but it is not what was decided here
         const rule = decision && data.rules.find(r => r.source_line_id === l.id && r.product_id === decision.product_id && r.account === decision.account);
-        return <Line key={l.id} line={l} head={inv.reasons} proposal={data.proposals.get(l.id)} decision={decision} kind={lineKind(l, data)} off={differs(l, data)} asked={asked} rule={rule} company={company} busy={busy}
+        const w = wrong.get(l.id), booked = data.proposals.get(l.id)?.similar_to.booked, bad = w?.state === "check" && !only ? undefined : w;
+        return <Line key={l.id} line={l} pale={only && !w} bad={bad} canMark={!!data.marks && !!booked?.account} alike={sameMarked(l, inv.inv_lines, data)}
+          offered={booked ? offerAccount(l.id, data, { booked: w?.booked ?? booked, correct: null }) : ""} onMark={(lines, verdict, account) => mark(lines, l, verdict, account)} head={inv.reasons} proposal={data.proposals.get(l.id)} decision={decision} kind={lineKind(l, data)} off={differs(l, data)} asked={asked} rule={rule} company={company} busy={busy}
           booked={bookedPick(l)} same={others(l, "offer").length + 1} sameBooked={others(l, "booked").length + 1} sameText={others(l, "text").length + 1} note={note?.line === l.id ? note : null}
           onUndo={id => act(() => undoRule(id), { inv: inv.id, line: l.id })}
           onSave={(pick, kind, from) => save([...(from ? others(l, from) : []), l], () => pick, kind, l)}
@@ -292,8 +348,11 @@ function Invoice({ inv, data, company, busy, act, shut, held, note, onFold }: {
 
 // `from`: together with the lines of the same proposal, real booking or wording; null: this line only
 type Save = (pick: Pick, rule: "text" | "supplier" | null, from: "offer" | "booked" | "text" | null) => void;
-function Line({ line, head, proposal: p, decision, kind, off, asked, rule, company, busy, booked: real, same, sameBooked, sameText, note, onUndo, onSave, editing, setEditing }: {
-  line: LineRow; head: Reason[]; proposal?: ProposalRow; decision?: Decision; kind: LineKind; off: boolean; asked: boolean; rule?: RuleRow; company: Company; busy: boolean;
+function Line({ line, pale, bad, canMark, alike, offered, onMark, head, proposal: p, decision, kind, off, asked, rule, company, busy, booked: real, same, sameBooked, sameText, note, onUndo, onSave, editing, setEditing }: {
+  line: LineRow; pale: boolean;
+  bad?: Wrong; canMark: boolean; alike: LineRow[]; offered: string; // alike: the lines one press marks together with this one
+  onMark: (lines: LineRow[], verdict: "wrong" | "fine" | "undone", account?: string | null) => void;
+  head: Reason[]; proposal?: ProposalRow; decision?: Decision; kind: LineKind; off: boolean; asked: boolean; rule?: RuleRow; company: Company; busy: boolean;
   booked: Pick | null; // how it was really booked, while the line waits
   same: number; sameBooked: number; sameText: number; // how many lines wait for the same answer, this one included
   note: Note | null; onUndo: (rule: string) => void; onSave: Save;
@@ -315,7 +374,7 @@ function Line({ line, head, proposal: p, decision, kind, off, asked, rule, compa
   const list = <Places list={places} count={past?.placeCount ?? places.length} />;
 
   return (
-    <div className="inv-line">
+    <div className={"inv-line" + (pale ? " pale" : bad ? " bad" : "")}>
       <div className="inv-text">
         <span>{line.text.trim() || (booked ? <><i>{booked.product_name || booked.product_id}</i> <span className="muted">({t("inv_no_text")})</span></> : "–")}</span>
         <span className="muted">{money(line.net)} · {line.vat_treatment === "reverse" ? t("inv_reverse") : `${t("inv_vat")} ${line.vat_rate}%`}</span>
@@ -332,6 +391,8 @@ function Line({ line, head, proposal: p, decision, kind, off, asked, rule, compa
       {booked && <div className="inv-booked">{t("inv_booked")}: <Target name={booked.product_name} id={booked.product_id} account={booked.account} />
         {off && <span className="inv-why off">{t("inv_off")}</span>}
         {kind === "missed" && <> <Goods /> <span className="muted">{t("inv_goods_line")}</span></>}</div>}
+      {bad && <WrongBox key={bad.state + bad.correct} bad={bad} canMark={canMark} offered={offered} busy={busy} n={alike.length + 1}
+        onMark={(verdict, account, one) => onMark(one ? [line] : [...alike, line], verdict, account)} />}
       {rule && <div className="inv-note">
         {t(rule.kind === "supplier" ? "inv_rule_made_s" : "inv_rule_made")} {t("inv_rule_recalc")}{" "}
         <button className="inv-link" disabled={busy} onClick={() => onUndo(rule.id)}>{t("inv_rule_undo")}</button>
@@ -346,8 +407,9 @@ function Line({ line, head, proposal: p, decision, kind, off, asked, rule, compa
           : <p className="muted">{t("inv_no_latest")}</p>}
       </details>}
 
-      {editing ? <Finder company={company} canText={!!line.text_norm} start={offer} busy={busy} same={sameText} onSave={onSave} onClose={() => setEditing(false)} />
-        : asked && <div className="inv-acts">
+      {editing ? <Finder company={company} canText={!!line.text_norm} start={offer ?? (booked?.product_id ? { product_id: booked.product_id, name: booked.product_name || null, account: booked.account } : null)} busy={busy} same={sameText} onSave={onSave} onClose={() => setEditing(false)} />
+        : bad?.state !== "marked" && bad?.state !== "check" && (asked || canMark) && <div className="inv-acts">
+            {asked && <>
             {!decision && !quiet && offer && !wrong && <>
               <button className={"inv-btn" + (other ? "" : " main")} disabled={busy} onClick={() => onSave(offer, null, "offer")}>{many(other ? "inv_ok_offer" : "inv_ok", same, mine)}</button>
               {same > 1 && <button className="inv-btn" disabled={busy} onClick={() => onSave(offer, null, null)}>{t("inv_only_this")}{other && ": " + mine}</button>}
@@ -359,8 +421,43 @@ function Line({ line, head, proposal: p, decision, kind, off, asked, rule, compa
               {line.text_norm.trim() && <button className="inv-btn" disabled={busy} onClick={() => onSave(other, "text", "booked")}>{many(offer ? "inv_ok_real_rule" : "inv_ok_booked_rule", sameBooked, theirs)}</button>}
             </>}
             <button className="inv-btn" disabled={busy} onClick={() => setEditing(true)}>{t("inv_change")}</button>
+            </>}
+            {canMark && !bad && <>
+              <button className="inv-btn bad" disabled={busy} onClick={() => onMark([...alike, line], "wrong")}>{many("inv_wrong", alike.length + 1)}</button>
+              {alike.length > 0 && <button className="inv-btn bad" disabled={busy} onClick={() => onMark([line], "wrong")}>{t("inv_wrong_one")}</button>}
+            </>}
           </div>}
       <Beside note={note} />
+    </div>
+  );
+}
+
+/** Booked to a wrong account: what it should have been, and the way back. The offered account counts only when it is saved. */
+function WrongBox({ bad, canMark, offered, busy, n, onMark }: {
+  bad: Wrong; canMark: boolean; offered: string; busy: boolean; n: number; onMark: (verdict: "wrong" | "fine" | "undone", account: string | null, one: boolean) => void;
+}) {
+  const { t } = useI18n();
+  const [account, setAccount] = useState(bad.correct ?? offered);
+  const many = (key: string) => (n > 1 ? t(key + "_n").replace("{n}", String(n)) : t(key));
+  const ready = isAccount(account) && account !== bad.booked.account && account !== bad.correct;
+  return (
+    <div className={"inv-wrong" + (bad.state === "check" ? " check" : "")}>
+      <div><b>{t(bad.state === "check" ? "inv_check" : "inv_wrong")}.</b> {t("inv_wrong_was")}: <Account no={bad.booked.account} />{bad.state !== "check" || !bad.basis ? ", " : ". "}
+        {bad.state !== "check" ? <>{t("inv_wrong_right")}: {bad.correct ? <Account no={bad.correct} /> : <b className="inv-why off">{t("inv_wrong_missing")}</b>}</>
+          : bad.basis ? t("inv_check_usual").replace("{all}", String(bad.basis.all)).replace("{n}", String(bad.basis.n)).replace("{x}", () => bad.correct!)
+          : <>{t("inv_wrong_right")}: {bad.correct ? <Account no={bad.correct} /> : t("inv_wrong_missing")}. {t("inv_check_known")}</>}</div>
+      {canMark && bad.state === "check" && <div className="inv-acts">
+        <button className="inv-btn bad" disabled={busy} onClick={() => onMark("wrong", bad.correct, true)}>{t("inv_check_yes")}{bad.correct && ": " + bad.correct}</button>
+        <button className="inv-btn" disabled={busy} onClick={() => onMark("fine", null, true)}>{t("inv_check_no")}</button>
+      </div>}
+      {canMark && bad.state === "marked" && <form className="inv-acts" onSubmit={e => { e.preventDefault(); if (ready && !busy) onMark("wrong", account, false); }}>
+        <input value={account} aria-label={t("inv_wrong_right")} inputMode="decimal" onChange={e => setAccount(e.target.value.replace(/\s/g, ""))} />
+        <span className="inv-acct-name" aria-live="polite">{accountName(account)}</span>
+        <button className="inv-btn" disabled={busy || !ready}>{many("inv_wrong_save")}</button>
+        {n > 1 && <button type="button" className="inv-btn" disabled={busy || !ready} onClick={() => onMark("wrong", account, true)}>{t("inv_only_this")}</button>}
+        <button type="button" className="inv-link" disabled={busy} onClick={() => onMark("undone", null, false)}>{many("inv_wrong_undo")}</button>
+        {n > 1 && <button type="button" className="inv-link" disabled={busy} onClick={() => onMark("undone", null, true)}>{t("inv_wrong_undo_one")}</button>}
+      </form>}
     </div>
   );
 }
