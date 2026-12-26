@@ -5,6 +5,7 @@ import { supabase, withAuthRetry, signOutAndGo } from "@/lib/supabaseClient";
 import { useI18n } from "@/lib/i18n";
 import { TopNav, fetchMyCaps, capHas, routeForCaps, NoAccessScreen } from "@/lib/TopNav";
 import type { Company, Reason } from "@/lib/invoiceEngine";
+import { accountName } from "@/lib/invoiceAccounts";
 import { groupOf, lineKind, isMissed, differs, type Group, type LineKind } from "@/lib/invoiceGroups";
 import {
   loadTrial, loadMonth, findProducts, decide, markGoods, undoRule, switchOff, makeLive,
@@ -146,8 +147,13 @@ function Goods() {
   return <span className="inv-why goods">{t("inv_r_goods")}</span>;
 }
 const Target = ({ name, id, account }: { name: string | null; id: string; account: string }) => (
-  <><b>{name || id}</b> <span className="inv-acct">{account}</span></>
+  <><b>{name || id}</b> <Account no={account} /></>
 );
+/** The number and its name; only the number when the account has no name. */
+function Account({ no }: { no: string }) {
+  const name = accountName(no);
+  return <span className="inv-acct"><b>{no}</b>{name && " " + name}</span>;
+}
 
 type Act = (fn: () => Promise<unknown>) => Promise<void>;
 function Invoice({ inv, data, company, busy, act }: { inv: InvoiceRow; data: TrialData; company: Company; busy: boolean; act: Act }) {
@@ -270,6 +276,7 @@ function Finder({ company, canText, start, busy, onSave, onClose }: {
         : <p className="muted">{t("inv_find_none")}</p>)}
       {pick && <div className="inv-pick">{t("inv_product")}: <b>{pick.name || pick.product_id}</b>
         <label>{t("inv_account")} <input value={pick.account} onChange={e => setPick({ ...pick, account: e.target.value.replace(/\s/g, "") })} /></label>
+        <span className="inv-acct-name" aria-live="polite">{accountName(pick.account)}</span>
       </div>}
       <div className="inv-acts">
         {canText && <button className="inv-btn main" disabled={busy || !ready} onClick={() => onSave(pick!, "text")}>{t("inv_save_text")}</button>}

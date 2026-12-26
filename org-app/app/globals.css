@@ -728,7 +728,8 @@ body.editing .hint{display:block}
 .inv-booked .inv-why{margin-left:6px}
 .inv-why.off{background:#fde2e0; color:#8f1d14}
 .inv-offer .inv-why{margin-left:6px}
-.inv-acct{font-variant-numeric:tabular-nums; background:#e8ecf1; border-radius:5px; padding:1px 6px; font-size:12.5px; white-space:nowrap}
+.inv-acct{display:inline-block; max-width:100%; font-variant-numeric:tabular-nums; background:#e8ecf1; border-radius:5px; padding:1px 6px; font-size:12.5px}
+.inv-acct-name{font-size:12.5px; color:var(--muted); min-width:0}
 .inv-note{font-size:12.5px; margin-top:5px}
 .inv-note.warn{color:#6b4e00}
 .inv-note ul,.inv-past ul{margin:4px 0 0; padding-left:18px}
