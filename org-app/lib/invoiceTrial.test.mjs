@@ -79,8 +79,8 @@ test("the real booking is for the screen only: it does not change what the engin
   const as = o => planTrial(bookedInvoices("fs", heads, lines.map((l, k) => (k === 3 ? { ...l, ...o } : l))), "2026-04", [])[0];
   const rent = as({}), goods = as({ id_produs: "P7", den_produs: "MARFA", cont_produs: "371 .01" });
   assert.deepEqual([goods.proposal, goods.similar], [rent.proposal, rent.similar]);
-  assert.deepEqual(bookedAs(goods.booked.inv.lines[0]), { product_id: "P7", product_name: "MARFA", account: "371.01" });
-  const b = bookedAs(rent.booked.inv.lines[0]);
+  assert.deepEqual(bookedAs(goods.booked.inv.lines[0], "2026-04-05"), { product_id: "P7", product_name: "MARFA", account: "371.01", entered: "2026-04-05" });
+  const b = bookedAs(rent.booked.inv.lines[0], "2026-04-05");
   assert.ok(sameBooked({ ...b }, b));
-  for (const other of [undefined, null, { ...b, account: "x" }, { ...b, product_id: "x" }, { ...b, product_name: "x" }]) assert.ok(!sameBooked(other, b));
+  for (const other of [undefined, null, { ...b, account: "x" }, { ...b, product_id: "x" }, { ...b, product_name: "x" }, { ...b, entered: undefined }]) assert.ok(!sameBooked(other, b));
 });

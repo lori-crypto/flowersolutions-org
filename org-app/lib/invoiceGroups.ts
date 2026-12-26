@@ -24,6 +24,10 @@ export function lineKind(l: Line, data: Stored): LineKind {
   return "question";
 }
 
+/** The month an invoice was entered in NEXUS, the one the screen's picker means; by its date until a recalculation has stored that. */
+export const entryMonth = (inv: Pick<InvoiceRow, "doc_date"> & { inv_lines: Line[] }, data: Pick<Stored, "proposals">) =>
+  (inv.inv_lines.map(l => data.proposals.get(l.id)?.similar_to.booked?.entered).find(Boolean) ?? inv.doc_date).slice(0, 7);
+
 const waits = (l: Line, data: Stored) => ["question", "green"].includes(lineKind(l, data));
 const asking = (inv: Inv) => ["green", "yellow", "new"].includes(inv.status);
 /** How many lines still wait for a person: a green one too, until it is approved. */

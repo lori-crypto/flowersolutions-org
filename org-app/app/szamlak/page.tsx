@@ -6,7 +6,7 @@ import { useI18n } from "@/lib/i18n";
 import { TopNav, fetchMyCaps, capHas, routeForCaps, NoAccessScreen } from "@/lib/TopNav";
 import type { Company, Place, Reason } from "@/lib/invoiceEngine";
 import { accountName } from "@/lib/invoiceAccounts";
-import { groupOf, lineKind, isMissed, differs, waiting, sameAs, asBooked, allBooked, tellApart, type Group, type LineKind } from "@/lib/invoiceGroups";
+import { groupOf, entryMonth, lineKind, isMissed, differs, waiting, sameAs, asBooked, allBooked, tellApart, type Group, type LineKind } from "@/lib/invoiceGroups";
 import { wrongLines, wrongMonths, offerAccount, sameMarked, isAccount, loadedMonths, type Wrong } from "@/lib/invoiceWrong";
 import { wrongReport } from "@/lib/invoiceReport";
 import { xlsx } from "@/lib/xlsx";
@@ -124,16 +124,16 @@ export default function SzamlakPage() {
   if (may === false) return <NoAccessScreen active="invoices" />;
   if (!may) return <div className="center-msg">{t("loading")}</div>;
 
-  const here = data?.invoices.filter(i => i.doc_date.startsWith(month)) ?? []; // every list but the wrong accounts shows one month, by the date of the invoice
+  const here = data?.invoices.filter(i => entryMonth(i, data) === month) ?? []; // every list but the wrong accounts shows the month of entry, like the picker
   const elsewhere = new Map<string, number>(); // the other months with something to decide
-  if (data) for (const i of data.invoices) if (!i.doc_date.startsWith(month) && groupOf(i, data) === "open") elsewhere.set(i.doc_date.slice(0, 7), (elsewhere.get(i.doc_date.slice(0, 7)) ?? 0) + 1);
+  if (data) for (const i of data.invoices) { const m = entryMonth(i, data); if (m !== month && groupOf(i, data) === "open") elsewhere.set(m, (elsewhere.get(m) ?? 0) + 1); }
   const count = (f: Group) => (data ? here.filter(i => groupOf(i, data) === f).length : 0);
   const missed = here.filter(i => isMissed(i, data!)).length;
   const isWrong = (i: InvoiceRow) => i.inv_lines.some(l => wrong.has(l.id));
   const sureN = months.reduce((s, m) => s + m.invoices.size, 0), checkN = (data?.invoices.filter(isWrong).length ?? 0) - sureN; // invoices; the second: with nothing but suspicions
   const years = [...new Set(months.map(m => m.month.slice(0, 4)))], span = period && [...years, ...months.map(m => m.month)].includes(period) ? period : years[0] ?? "";
   const listed = months.filter(m => m.month.startsWith(span)), checks = listed.flatMap(m => m.rows).filter(r => r.wrong.state === "check");
-  const shown = data?.invoices.filter(i => held.has(i.id) || (filter === "wrong" ? isWrong(i) && i.doc_date.startsWith(span) : i.doc_date.startsWith(month) && groupOf(i, data) === filter)) ?? [];
+  const shown = data?.invoices.filter(i => held.has(i.id) || (filter === "wrong" ? isWrong(i) && i.doc_date.startsWith(span) : entryMonth(i, data) === month && groupOf(i, data) === filter)) ?? [];
   const isShut = (id: string) => held.get(id)?.shut ?? closed.has(id);
   const trialRules = data?.rules.filter(r => r.trial) ?? [];
   const fold = (ids: string[], shut: boolean) => {

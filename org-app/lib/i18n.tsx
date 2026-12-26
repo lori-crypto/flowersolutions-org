@@ -467,7 +467,7 @@ const DICT: Record<string, { hu: string; ro: string }> = {
   inv_title:        { hu: "Számla-javaslatok", ro: "Propuneri facturi" },
   inv_trial_banner: { hu: "PRÓBA. Régi, már könyvelt számlák. Innen semmi nem kerül a NEXUS-ba.", ro: "PROBĂ. Facturi vechi, deja înregistrate. De aici nu ajunge nimic în NEXUS." },
   inv_company:      { hu: "Cég", ro: "Firma" },
-  inv_month:        { hu: "Hónap", ro: "Luna" },
+  inv_month:        { hu: "Bevitel hónapja", ro: "Luna înregistrării" },
   inv_load:         { hu: "Hónap betöltése, újraszámolása", ro: "Încarcă / recalculează luna" },
   inv_year:         { hu: "{y} egész év betöltése", ro: "Încarcă tot anul {y}" },
   inv_year_on:      { hu: "Év betöltésének folytatása: {m}", ro: "Continuă încărcarea anului: {m}" },

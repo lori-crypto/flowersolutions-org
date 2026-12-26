@@ -1,7 +1,7 @@
 // Invented data. Run: node --test lib/invoiceGroups.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupOf, lineKind, isMissed, differs, waiting, sameAs, asBooked, allBooked, tellApart } from "./invoiceGroups.ts";
+import { groupOf, entryMonth, lineKind, isMissed, differs, waiting, sameAs, asBooked, allBooked, tellApart } from "./invoiceGroups.ts";
 
 const ROUNDING = "DIFERENTE CALCUL ZECIMALE IMPORT EFACTURA 0.01";
 const real = (account, product_id = "P1") => ({ product_id, product_name: "X", account });
@@ -138,4 +138,11 @@ test("tellApart: the account, else the product's name, else its number", () => {
   assert.deepEqual(tellApart(c("1", "Curier", "624"), c("2", long, "624")), ["Curier", "Servicii de transport internati…"]);
   assert.deepEqual(tellApart(c("1", long + "A", "624"), c("2", long + "B", "624")), ["1", "2"]);
   assert.deepEqual([tellApart(c("1", null, "624"), c("2", "B", "624")), tellApart(c("1", " ", "624"), c("2", "B", "624"))], [["1", "2"], ["1", "2"]]);
+});
+
+test("the month of entry, not of the date; by the date until it is stored", () => {
+  const inv = { doc_date: "2026-10-31", inv_lines: [{ id: "a" }, { id: "b" }] }, on = booked => ({ proposals: new Map([["b", { similar_to: { booked } }]]) });
+  assert.equal(entryMonth(inv, on({ ...real("611"), entered: "2026-11-03" })), "2026-11");
+  assert.equal(entryMonth(inv, on(real("611"))), "2026-10");
+  assert.equal(entryMonth({ ...inv, inv_lines: [] }, on(null)), "2026-10");
 });

@@ -12,10 +12,10 @@ export type TrialInvoice = {
 export type StoredProposal = { green: boolean; source: string | null; rule_id: string | null; product_id: string | null; account: string | null; reasons: string[] };
 
 /** How the line was really booked. Only the trial has it, and only for the screen: it is added after the engine is done. */
-export type Booked = { product_id: string; product_name: string; account: string };
-export const bookedAs = (l: BookedInvoice["lines"][number]): Booked => ({ product_id: l.productId, product_name: l.productName ?? "", account: l.account });
+export type Booked = { product_id: string; product_name: string; account: string; entered?: string }; // entered: the day, missing on rows stored before 2026-12-27
+export const bookedAs = (l: BookedInvoice["lines"][number], entered: string): Booked => ({ product_id: l.productId, product_name: l.productName ?? "", account: l.account, entered });
 export const sameBooked = (a: Booked | null | undefined, b: Booked) =>
-  !!a && a.product_id === b.product_id && a.product_name === b.product_name && a.account === b.account;
+  !!a && a.product_id === b.product_id && a.product_name === b.product_name && a.account === b.account && a.entered === b.entered;
 
 /** The stored list of earlier places is the one the history gives now. Rows stored before 2026-12-26 have none. */
 export const samePlaces = (a: Partial<Similar> | undefined, b: Similar) =>

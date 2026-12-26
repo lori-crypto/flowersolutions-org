@@ -135,7 +135,7 @@ export async function POST(req: NextRequest) {
       p.lines.forEach((l, k) => {
         const line_id = lineId.get(`${inv.id}|${k + 1}`), now = storedLine(p, l), old = line_id ? latest.get(line_id) : undefined;
         if (!line_id) return;
-        const booked = bookedAs(b.inv.lines[k]), { basis, places, placeCount } = similar[k];
+        const booked = bookedAs(b.inv.lines[k], b.entered), { basis, places, placeCount } = similar[k];
         const known = sameBooked(old?.similar_to.booked, booked) && samePlaces(old?.similar_to, similar[k]);
         if (closed || decided.has(line_id)) { // the proposal the person saw stays, only the real booking and the earlier places are added to it
           if (old && !known) proposals.push({
