@@ -9,6 +9,7 @@ export type NexusInvoice = {
   type: string;               // tip_document, "Factura" for a normal invoice
   supplierName: string;
   currency: string;
+  total: number;              // to pay, with the bookkeeper's VAT correction: what the supplier's own total says
 };
 export type Product = { product_id: string; name: string; account: string; used: number; last_used: string };
 
@@ -31,6 +32,7 @@ export function bookedInvoices(company: Company, heads: NexusRow[], lines: Nexus
       const vat = num(h.valoare_cu_tva) - net - own.reduce((s, l) => s + num(l.corectie_tva), 0);
       return {
         entered: str(h.data_cr).slice(0, 10), type: str(h.tip_document), supplierName: str(h.den_furnizor), currency: "RON",
+        total: num(h.valoare_cu_tva),
         inv: {
           id: str(h.id_document), viaWebshop: /^(SIV|BLF)/.test(str(h.id_extern)), company,
           supplierTaxId: normTaxId(str(h.cif_furnizor)) || normTaxId(`id${str(h.id_furnizor)}`),

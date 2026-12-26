@@ -157,6 +157,9 @@ test("guard: a similar invoice is already booked", () => {
   }
   assert.equal(next({ date: "2026-03-18" }).status, "green");
   assert.equal(next({ series: "", number: "77", date: "2027-05-02" }).status, "green"); // numbering restarts yearly
+  // the booked one is known to be some other invoice (a9dc716e): no question then
+  const paired = propose(invoice([["Chirie", 100]], { date: "2026-03-17" }), { history: h, taken: new Set([booked.id]) });
+  assert.deepEqual([paired.status, paired.matches], ["green", []]);
 });
 
 test("the same number, date and value means it is already in", () => {

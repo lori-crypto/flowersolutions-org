@@ -103,8 +103,8 @@ export function normTaxId(id: string): string {
 const normAccount = (a: string) => a.replace(/\s/g, "");
 export const isGoods = (account: string) => normAccount(account).startsWith(GOODS);
 export const isImportRounding = (text: string) => normText(text).startsWith(IMPORT_ROUNDING);
-const normNumber = (i: { series: string; number: string }) => plain(i.series + i.number).replace(/[^A-Z0-9]/g, "");
-const digits = (n: string) => n.replace(/\D/g, "").replace(/^0+/, "");
+export const normNumber = (i: { series: string; number: string }) => plain(i.series + i.number).replace(/[^A-Z0-9]/g, "");
+export const digits = (n: string) => n.replace(/\D/g, "").replace(/^0+/, "");
 const dayNo = (d: string) => Date.parse(d.slice(0, 10) + "T00:00:00Z") / 86400000;
 const near = (a: number, b: number, tolerance: number) => Math.abs(a - b) <= tolerance + 1e-6;
 
@@ -229,6 +229,7 @@ export type Context = {
   ownTaxId?: string;          // tax id of the company that must be the buyer
   closedMonths?: string[];    // YYYY-MM
   tolerance?: number;         // allowed difference in the totals, in the invoice currency
+  taken?: ReadonlySet<string>; // ids of booked invoices known to be some other invoice: no duplicates of this one
   trial?: boolean;            // trying the screen on old invoices: trial rules count too, before the live ones
 };
 
@@ -248,7 +249,7 @@ export function propose(inv: Invoice, ctx: Context): Proposal {
   if (inv.series.trim().length > NEXUS_SERIES_MAX || inv.number.trim().length > NEXUS_NUMBER_MAX) reasons.push("number_format");
   if (ctx.closedMonths?.includes(inv.date.slice(0, 7))) reasons.push("closed_month");
 
-  const twins = findTwins(inv, ctx.history.seen(supplier));
+  const twins = findTwins(inv, ctx.history.seen(supplier).filter(s => !ctx.taken?.has(s.id)));
   if (twins.similar.length) reasons.push("possible_duplicate");
 
   const webshop = ctx.history.goesToWebshop(supplier), allGoods = lines.length > 0 && lines.every(l => l.goods);

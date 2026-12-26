@@ -45,6 +45,9 @@ test("a credit note and a negative invoice are both a storno with negative amoun
   assert.deepEqual([credit.storno, credit.net, credit.vat, credit.gross, credit.lines[0].net, credit.dueDate], [true, -100, -21, -121, -100, "2026-12-15"]);
   const minus = ok(xml({ net: "-100.00", gross: "-121.00", tax: xmlTax("-21.00"), lines: line(1, "Chirie", "-100.00") }));
   assert.deepEqual([minus.storno, minus.net, minus.vat, minus.gross, minus.lines[0].net], [true, -100, -21, -121, -100]);
+  const counted = line(1, "Chirie", "100", "S", 21, "CreditNoteLine").replace("<cbc:LineExt", '<cbc:CreditedQuantity unitCode="H87">4</cbc:CreditedQuantity><cbc:LineExt').replace("</cac:Item>", "</cac:Item><cac:Price><cbc:PriceAmount>25</cbc:PriceAmount></cac:Price>");
+  const c = ok(xml({ root: "CreditNote", lines: counted })).lines[0];
+  assert.deepEqual([c.quantity, c.unit, c.unitPrice, c.net], [-4, "H87", 25, -100]);
   // a returned item on a normal invoice does not make it a storno
   assert.equal(ok(xml({ lines: line(1, "Chirie", "150") + line(2, "Retur", "-50") })).storno, false);
   assert.ok(Object.is(ok(xml({ root: "CreditNote", tax: xmlTax("0") })).vat, 0));

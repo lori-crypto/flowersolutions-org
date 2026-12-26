@@ -10,7 +10,9 @@ export type UnreadableCode =
   | "not_invoice"     // well-formed, but not a UBL invoice (e.g. ANAF's signature file)
   | "missing"         // a required field is not there
   | "bad_value";      // it is there, but it is not a date, an amount or a rate
-export type XmlInvoice = Invoice & {
+export type XmlLine = InvoiceLine & { quantity?: number; unit?: string; unitPrice?: number }; // only when the file has them
+export type XmlInvoice = Omit<Invoice, "lines"> & {
+  lines: XmlLine[];
   buyerTaxId: string;
   documentId: string;         // the number exactly as the supplier wrote it, series included
   dueDate: string | null;
@@ -157,6 +159,14 @@ function vatOf(category: Node | undefined, path: string): Pick<InvoiceLine, "vat
   return { vatRate: percent ? toNumber(percent, path + "/Percent") : 0, vatTreatment: code === "AE" ? "reverse" : "normal" };
 }
 
+/** Quantity and price are extra facts: a missing or odd one is left out, the line's net does not depend on it. */
+function measure(l: Node, credit: boolean): Pick<XmlLine, "quantity" | "unit" | "unitPrice"> {
+  const tag = credit ? "CreditedQuantity" : "InvoicedQuantity";
+  const number = (path: string) => { const v = get(l, path); return /^[+-]?\d+(\.\d*)?$/.test(v) ? Number(v) : undefined; };
+  const quantity = number(tag), unit = all(l, tag)[0]?.attrs.unitCode, unitPrice = number("Price/PriceAmount");
+  return { ...(quantity !== undefined && { quantity: credit && quantity ? -quantity : quantity }), ...(unit && { unit }), ...(unitPrice !== undefined && { unitPrice }) };
+}
+
 function read(root: Node): XmlInvoice {
   const credit = root.name === "CreditNote" && root.ns === UBL + "CreditNote-2";
   if (!credit && !(root.name === "Invoice" && root.ns === UBL + "Invoice-2")) throw new Unreadable("not_invoice");
@@ -173,10 +183,11 @@ function read(root: Node): XmlInvoice {
   if (!supplierName) throw new Unreadable("missing", "RegistrationName");
 
   const lineTag = credit ? "CreditNoteLine" : "InvoiceLine";
-  const lines: InvoiceLine[] = all(root, lineTag).map(l => ({
+  const lines: XmlLine[] = all(root, lineTag).map(l => ({
     text: get(l, "Item/Name") || get(l, "Item/Description"),
     net: signed(amount(l, "LineExtensionAmount")),
     ...vatOf(all(l, "Item/ClassifiedTaxCategory")[0], lineTag + "/ClassifiedTaxCategory"),
+    ...measure(l, credit),
   }));
   if (!lines.length) throw new Unreadable("missing", lineTag);
   // a discount or charge on the whole document is a line of its own, otherwise the lines do not add up to the net
