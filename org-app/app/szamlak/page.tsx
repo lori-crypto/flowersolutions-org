@@ -7,7 +7,9 @@ import { TopNav, fetchMyCaps, capHas, routeForCaps, NoAccessScreen } from "@/lib
 import type { Company, Place, Reason } from "@/lib/invoiceEngine";
 import { accountName } from "@/lib/invoiceAccounts";
 import { groupOf, lineKind, isMissed, differs, waiting, sameAs, asBooked, allBooked, tellApart, type Group, type LineKind } from "@/lib/invoiceGroups";
-import { wrongLines, wrongMonths, offerAccount, sameMarked, isAccount, type Wrong } from "@/lib/invoiceWrong";
+import { wrongLines, wrongMonths, offerAccount, sameMarked, isAccount, loadedMonths, type Wrong } from "@/lib/invoiceWrong";
+import { wrongReport } from "@/lib/invoiceReport";
+import { xlsx } from "@/lib/xlsx";
 import { readClosed, saveClosed } from "@/lib/invoiceFolds";
 import {
   loadTrial, loadMonth, findProducts, decideLines, markLines, markGoods, undoRule, switchOff, makeLive,
@@ -37,6 +39,7 @@ export default function SzamlakPage() {
   const [note, setNote] = useState<Note | null>(null); // the last answer to a button, shown beside it
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [stopped, setStopped] = useState<string | null>(null); // the month where loading the year broke off
   const moveOn = () => { setHeld(new Map()); setNote(null); };
 
   const refresh = useCallback(async (c: Company, along?: (d: TrialData) => void) => {
@@ -65,7 +68,7 @@ export default function SzamlakPage() {
   }, [router, refresh]);
 
   const switchCompany = async (c: Company) => {
-    setCompany(c); setData(null); setMsg(null); moveOn(); setBusy(true);
+    setCompany(c); setData(null); setMsg(null); setStopped(null); moveOn(); setBusy(true);
     await refresh(c);
     setBusy(false);
   };
@@ -77,6 +80,24 @@ export default function SzamlakPage() {
       setMsg({ text: t("inv_loaded").replace("{n}", String(r.invoices)).replace("{a}", String(r.added)).replace("{p}", String(r.proposals)) });
     } catch (e) { setMsg({ text: t((e as Error).message === "no_key" ? "inv_no_key" : "inv_failed"), bad: true }); }
     finally { setBusy(false); }
+  };
+  /** One month after the other, the newest last: every load leaves its own history in the product search. */
+  const loadYear = async () => {
+    const year = month.slice(0, 4), now = new Date().toISOString().slice(0, 7), all = Array.from({ length: 12 }, (_, k) => `${year}-${String(k + 1).padStart(2, "0")}`).filter(m => m <= now);
+    const from = stopped && all.includes(stopped) ? all.indexOf(stopped) : 0;
+    if (!all.length || (!from && !confirm(t("inv_year_sure").replace("{y}", year).replace("{n}", String(all.length))))) return;
+    setBusy(true); setStopped(null); moveOn();
+    let added = 0, failed: string | null = null, why = "inv_failed";
+    for (const m of all.slice(from)) {
+      setMsg({ text: t("inv_year_now").replace("{m}", m).replace("{k}", String(all.indexOf(m) + 1)).replace("{n}", String(all.length)) });
+      try { added += (await loadMonth(company, m)).added; }
+      catch (e) { failed = m; if ((e as Error).message === "no_key") why = "inv_no_key"; break; }
+    }
+    const fresh = await refresh(company);
+    setStopped(failed);
+    if (failed) setMsg({ bad: true, text: t("inv_year_stopped").replace("{m}", failed) + " " + t(why) });
+    else if (fresh) setMsg({ text: t("inv_year_done").replace("{y}", year).replace("{a}", String(added)) });
+    setBusy(false);
   };
   /** Runs one write, then shows what is stored now. */
   const act: Act = async (fn, at) => {
@@ -103,13 +124,16 @@ export default function SzamlakPage() {
   if (may === false) return <NoAccessScreen active="invoices" />;
   if (!may) return <div className="center-msg">{t("loading")}</div>;
 
-  const count = (f: Group) => data?.invoices.filter(i => groupOf(i, data) === f).length ?? 0;
-  const missed = data?.invoices.filter(i => isMissed(i, data)).length ?? 0;
+  const here = data?.invoices.filter(i => i.doc_date.startsWith(month)) ?? []; // every list but the wrong accounts shows one month, by the date of the invoice
+  const elsewhere = new Map<string, number>(); // the other months with something to decide
+  if (data) for (const i of data.invoices) if (!i.doc_date.startsWith(month) && groupOf(i, data) === "open") elsewhere.set(i.doc_date.slice(0, 7), (elsewhere.get(i.doc_date.slice(0, 7)) ?? 0) + 1);
+  const count = (f: Group) => (data ? here.filter(i => groupOf(i, data) === f).length : 0);
+  const missed = here.filter(i => isMissed(i, data!)).length;
   const isWrong = (i: InvoiceRow) => i.inv_lines.some(l => wrong.has(l.id));
   const sureN = months.reduce((s, m) => s + m.invoices.size, 0), checkN = (data?.invoices.filter(isWrong).length ?? 0) - sureN; // invoices; the second: with nothing but suspicions
   const years = [...new Set(months.map(m => m.month.slice(0, 4)))], span = period && [...years, ...months.map(m => m.month)].includes(period) ? period : years[0] ?? "";
   const listed = months.filter(m => m.month.startsWith(span)), checks = listed.flatMap(m => m.rows).filter(r => r.wrong.state === "check");
-  const shown = data?.invoices.filter(i => held.has(i.id) || (filter === "wrong" ? isWrong(i) && i.doc_date.startsWith(span) : groupOf(i, data) === filter)) ?? [];
+  const shown = data?.invoices.filter(i => held.has(i.id) || (filter === "wrong" ? isWrong(i) && i.doc_date.startsWith(span) : i.doc_date.startsWith(month) && groupOf(i, data) === filter)) ?? [];
   const isShut = (id: string) => held.get(id)?.shut ?? closed.has(id);
   const trialRules = data?.rules.filter(r => r.trial) ?? [];
   const fold = (ids: string[], shut: boolean) => {
@@ -121,6 +145,13 @@ export default function SzamlakPage() {
   };
   const settle = (ask: string, verdict: "wrong" | "fine") => {
     if (confirm(t(ask).replace("{n}", String(checks.length)))) act(() => markLines(checks.map(r => ({ line_id: r.line.id, verdict, correct_account: verdict === "wrong" ? r.wrong.correct : null }))));
+  };
+  const download = () => {
+    const name = company === "fs" ? "Flower Solutions" : "Magnolia";
+    const file = new Blob([xlsx(wrongReport(listed, name, span, loadedMonths(data!.invoices, span.slice(0, 4))))], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    const a = document.createElement("a"), url = URL.createObjectURL(file);
+    a.href = url; a.download = `conturi_gresite_${company === "fs" ? "FS" : "Magnolia"}_${span}.xlsx`; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   };
   const card = (i: InvoiceRow) => <Invoice key={i.id} inv={i} data={data!} wrong={wrong} only={filter === "wrong"} company={company} busy={busy} act={act}
     shut={isShut(i.id)} held={held.get(i.id)} note={note?.inv === i.id ? note : null} onFold={shut => fold([i.id], shut)} />;
@@ -154,13 +185,16 @@ export default function SzamlakPage() {
             <input type="month" value={month} disabled={busy} onChange={e => { setMonth(e.target.value); moveOn(); }} />
           </label>
           <button className="inv-btn main" disabled={busy || !month} onClick={load}>
-            {t(data?.invoices.length ? "inv_recalc" : "inv_load")}
+            {t("inv_load")}
+          </button>
+          <button className="inv-btn" disabled={busy || !month} onClick={loadYear}>
+            {stopped?.startsWith(month.slice(0, 4)) ? t("inv_year_on").replace("{m}", stopped) : t("inv_year").replace("{y}", month.slice(0, 4))}
           </button>
         </div>
         {msg && <div className={"inv-msg" + (msg.bad ? " bad" : "")} role="status">{msg.text}</div>}
 
         <div className="inv-tabs">
-          <button className={tab === "list" ? "on" : ""} onClick={() => setTab("list")}>{t("inv_tab_list")} ({data?.invoices.length ?? 0})</button>
+          <button className={tab === "list" ? "on" : ""} onClick={() => setTab("list")}>{t("inv_tab_list")} ({here.length})</button>
           <button className={tab === "rules" ? "on" : ""} onClick={() => setTab("rules")}>{t("inv_tab_rules")} ({trialRules.length})</button>
         </div>
 
@@ -190,13 +224,16 @@ export default function SzamlakPage() {
                       {months.filter(m => m.month.startsWith(y)).map(m => <option key={m.month} value={m.month}>{m.month}</option>)}
                     </optgroup>)}
                   </select></label>
+                  <button className="inv-btn" disabled={busy || !listed.length} onClick={download}>{t("inv_excel")}</button>
                   {data.marks && checks.length > 1 && <>
                     <button className="inv-btn" disabled={busy} onClick={() => settle("inv_check_yes_sure", "wrong")}>{t("inv_check_yes_all").replace("{n}", String(checks.length))}</button>
                     <button className="inv-btn" disabled={busy} onClick={() => settle("inv_check_no_sure", "fine")}>{t("inv_check_no_all").replace("{n}", String(checks.length))}</button>
                   </>}
                 </div>}
               </>}
-              {!shown.length && <div className="center-msg">{t(data.invoices.length ? "inv_none" : "inv_no_data")}</div>}
+              {filter !== "wrong" && elsewhere.size > 0 && <div className="inv-note inv-hint">{t("inv_elsewhere")}{" "}
+                {[...elsewhere].sort().map(([m, n]) => <button key={m} className="inv-link" disabled={busy} onClick={() => { setMonth(m); setFilter("open"); moveOn(); }}>{m} ({n})</button>)}</div>}
+              {!shown.length && <div className="center-msg">{t((filter === "wrong" ? data.invoices : here).length ? "inv_none" : "inv_no_data")}</div>}
               {filter !== "wrong" ? shown.map(card) : [...new Set(shown.map(i => i.doc_date.slice(0, 7)))].map(k => {
                 const m = months.find(x => x.month === k);
                 return <section key={k}>
@@ -242,12 +279,11 @@ function Places({ list, count }: { list: (Omit<Place, "last"> & { last?: string 
 /** Which invoices the list was made from, so that a month that was never loaded does not look like one without a mistake. */
 function Loaded({ invoices, year }: { invoices: InvoiceRow[]; year: string }) {
   const { t } = useI18n();
-  const y = year || invoices[0]?.doc_date.slice(0, 4), now = new Date().toISOString().slice(0, 7);
+  const y = year || invoices[0]?.doc_date.slice(0, 4);
   if (!y) return null;
-  const all = Array.from({ length: 12 }, (_, k) => `${y}-${String(k + 1).padStart(2, "0")}`).filter(m => m <= now);
-  const n = (m: string) => invoices.filter(i => i.doc_date.startsWith(m)).length, none = all.filter(m => !n(m));
+  const { loaded, none } = loadedMonths(invoices, y);
   return <div className="inv-note inv-hint">
-    {t("inv_loaded_months")} {all.filter(m => n(m)).map(m => `${m} (${n(m)})`).join(", ") || "–"}.
+    {t("inv_loaded_months")} {loaded.map(m => `${m.month} (${m.n})`).join(", ") || "–"}.
     {none.length > 0 && <> <b>{t("inv_not_loaded")} {none.join(", ")}.</b></>} {t("inv_loaded_late")}
   </div>;
 }

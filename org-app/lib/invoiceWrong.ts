@@ -96,3 +96,11 @@ export function wrongMonths(invoices: InvoiceRow[], wrong: Map<string, Wrong>): 
   }
   return [...by.values()].sort((a, b) => (a.month < b.month ? 1 : -1));
 }
+
+/** The months of a year up to now, by the date of the loaded invoices. A month without any was never looked at. */
+export function loadedMonths(invoices: Pick<InvoiceRow, "doc_date">[], year: string, now = new Date()) {
+  const n = new Map<string, number>(), last = now.toISOString().slice(0, 7);
+  for (const i of invoices) n.set(i.doc_date.slice(0, 7), (n.get(i.doc_date.slice(0, 7)) ?? 0) + 1);
+  const all = Array.from({ length: 12 }, (_, k) => `${year}-${String(k + 1).padStart(2, "0")}`).filter(m => m <= last);
+  return { loaded: all.filter(m => n.has(m)).map(m => ({ month: m, n: n.get(m)! })), none: all.filter(m => !n.has(m)) };
+}
