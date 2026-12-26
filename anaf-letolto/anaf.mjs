@@ -15,9 +15,10 @@ const TIMEOUT = 60_000;
 const MAX_ZIP = 30 * 1024 * 1024;
 const MAX_PAGES = 200;
 
-/** `code` is all that may be logged or stored: ANAF's own text can hold tax ids. `final`: trying again is no use. */
+/** `code` is all that may be logged or stored: ANAF's own text can hold tax ids. `final`: trying again is no use.
+ *  `hint`: how an answer looked that was not understood, without its values; only the probe shows it. */
 export class AnafError extends Error {
-  constructor(code, { final = false } = {}) { super(code); this.name = "AnafError"; this.code = code; this.final = final; }
+  constructor(code, { final = false, hint = null } = {}) { super(code); this.name = "AnafError"; this.code = code; this.final = final; this.hint = hint; }
 }
 
 async function send(fetcher, url, init) {
@@ -101,7 +102,8 @@ function errorOf(text) {
   if (/nu exista mesaje/.test(t)) return null;
   if (/drept/.test(t)) return new AnafError("no_right", { final: true });
   if (/(limita|maxim|deja).*(descarcari|apeluri|interogari)|(descarcari|apeluri|interogari).*(limita|maxim|depasi)/.test(t)) return new AnafError("daily_limit", { final: true });
-  return new AnafError("anaf_error");
+  // its own words, to learn them from the first real answer; a number may be a tax id, and a name stands in capitals
+  return new AnafError("anaf_error", { hint: t.length > 300 ? "hosszú szöveg" : String(text).replace(/\d/g, "9").replace(/\b\p{Lu}[\p{Lu}.&-]+\b/gu, "X") });
 }
 
 /** "202612010830" in Romanian local time -> ISO in UTC. TO CONFIRM: the format and the zone. */
@@ -115,21 +117,30 @@ export function anafTime(v) {
   return new Date(wall - (local(guess) - guess)).toISOString();
 }
 
+/** The field names and the shape of the values: enough to correct this file, and no data in it. */
+function shape(v, deep = 0) {
+  if (v === null || typeof v !== "object") return typeof v === "string" ? `"${v.slice(0, 20).replace(/\d/g, "9").replace(/\p{L}/gu, "a")}"` : typeof v;
+  if (deep > 2) return "...";
+  if (Array.isArray(v)) return v.length ? `[${v.length} x ${shape(v[0], deep + 1)}]` : "[]";
+  return `{${Object.entries(v).slice(0, 20).map(([k, x]) => `${/^[A-Za-z_]{1,40}$/.test(k) ? k : "?"}: ${shape(x, deep + 1)}`).join(", ")}}`;
+}
+
 function readList(got) {
+  const odd = part => new AnafError("bad_answer", { hint: shape(part) });
   if (got && typeof got === "object" && got.eroare !== undefined) {
     const e = errorOf(got.eroare);
     if (e) throw e;
     return { messages: [], pages: 0 };
   }
   // an answer that is not understood is an error, never an empty day
-  if (!Array.isArray(got?.mesaje)) throw new AnafError("bad_answer");
+  if (!Array.isArray(got?.mesaje)) throw odd(got);
   const pages = Number(got.numar_total_pagini);
-  if (!Number.isInteger(pages) || pages < 0 || pages > MAX_PAGES) throw new AnafError("bad_answer");
+  if (!Number.isInteger(pages) || pages < 0 || pages > MAX_PAGES) throw odd(got);
   return {
     pages,
     messages: got.mesaje.map(m => {
       const out = { id: String(m?.id ?? ""), requestId: String(m?.id_solicitare ?? ""), at: anafTime(m?.data_creare), kind: String(m?.tip ?? "").trim().slice(0, 60) };
-      if (!/^\d{1,20}$/.test(out.id) || !/^\d{0,18}$/.test(out.requestId) || !out.at || !out.kind) throw new AnafError("bad_answer");
+      if (!/^\d{1,20}$/.test(out.id) || !/^\d{0,18}$/.test(out.requestId) || !out.at || !out.kind) throw odd(m);
       return out; // "detalii" holds tax ids, so it stays here
     }),
   };

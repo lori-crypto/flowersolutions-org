@@ -165,6 +165,18 @@ test("the probe: yes, no, or not known", async () => {
   assert.deepEqual((await probe(TOKEN, { fetcher: async () => new Response("", { status: 500 }), now: NOW })).map(c => [c.right, c.code]), [[null, "http_500"], [null, "http_500"]]);
 });
 
+test("the probe shows how an unknown answer looks, without its data", async () => {
+  const seen = async body => (await probe(TOKEN, { now: NOW, fetcher: async () => json(body) }))[0];
+  const odd = await seen({ mesaje: [msg(1, { data_creare: "2026-12-18 10:15" })], numar_total_pagini: 1 });
+  assert.deepEqual([odd.right, odd.code], [null, "bad_answer"]);
+  assert.match(odd.hint, /^\{id: "9", id_solicitare: "99", data_creare: "9999-99-99 99:99", tip: "aaaaaaa aaaaaaa", detalii: /);
+  assert.equal((await seen({ lista: [{ cui: 5 }], [PERSON]: 1 })).hint, "{lista: [1 x {cui: number}], ?: number}");
+  assert.equal((await seen([])).code, "bad_answer"); // never an empty day
+  const said = await seen({ eroare: `Parametru gresit pentru ${PERSON}, POPESCU ION`, titlu: "x" });
+  assert.deepEqual([said.code, said.hint], ["anaf_error", "Parametru gresit pentru 9999999999999, X X"]);
+  assert.ok(![odd.hint, said.hint].join().match(/POPESCU|1990|2026/));
+});
+
 test("the token: renewed in time, saved before use, the old one kept while it is good", async () => {
   const renewed = { access_token: jwt(NOW + 90 * DAY, "NEW"), refresh_token: jwt(NOW + 365 * DAY, "NEWR"), expires_in: 7776000 };
   const never = async () => assert.fail("called");

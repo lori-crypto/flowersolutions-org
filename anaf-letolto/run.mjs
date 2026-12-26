@@ -16,7 +16,7 @@ export async function probe(token, { fetcher = fetch, now = Date.now() } = {}) {
   const out = [];
   for (const c of COMPANIES) {
     try { await anaf.listReceived(token, c.cif, now - DAY, now - 60_000, { fetcher }); out.push({ ...c, right: true }); }
-    catch (e) { const code = codeOf(e); out.push({ ...c, right: code === "no_right" ? false : null, code }); }
+    catch (e) { const code = codeOf(e); out.push({ ...c, right: code === "no_right" ? false : null, code, ...(e?.hint && { hint: e.hint }) }); }
   }
   return out;
 }
