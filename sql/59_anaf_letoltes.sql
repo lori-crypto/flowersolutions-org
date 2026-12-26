@@ -1,5 +1,5 @@
 -- ============================================================
--- 59_anaf_letoltes.sql — e-Factura napi letöltés az ANAF-tól, mindkét cégnek (kártya a9dc716e, Lori 2026-12-26)
+-- 59_anaf_letoltes.sql: e-Factura napi letöltés az ANAF-tól, mindkét cégnek (kártya a9dc716e, Lori 2026-12-26)
 --
 -- MIÉRT: a Mac mini naponta letölti a kapott e-Factura számlákat, és átadja a Management rendszernek
 --     (org-app/app/api/szamla-anaf). Ez a fájl a helyét készíti elő: minden ANAF-üzenetnek legyen nyoma és sorsa.
