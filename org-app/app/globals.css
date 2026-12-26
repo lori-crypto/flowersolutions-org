@@ -711,8 +711,24 @@ body.editing .hint{display:block}
 .inv-card.goods{border-left-color:#7d93b2}
 .inv-card.green{border-left-color:#3b9a5f}
 .inv-card.done,.inv-card.other,.inv-card.inv-rule{border-left-color:var(--wire)}
-.inv-head{display:flex; justify-content:space-between; gap:6px 16px; flex-wrap:wrap}
-.inv-head .who{min-width:0}
+.inv-chips .inv-folds{display:flex; gap:0 14px; flex-wrap:wrap; margin-left:auto}
+.inv-chips .inv-link{border:none; border-radius:4px; background:none; color:var(--accent); padding:6px 2px}
+.inv-head{display:flex; justify-content:space-between; align-items:flex-start; gap:6px 10px; cursor:pointer}
+.inv-fold{flex:none; width:32px; height:32px; margin:-6px -8px -6px -9px; border:none; background:none; color:var(--muted); cursor:pointer; display:grid; place-items:center}
+.inv-fold::before{content:""; width:8px; height:8px; border:solid currentColor; border-width:0 2px 2px 0; transform:translateY(-2px) rotate(45deg)}
+.inv-head:hover .inv-fold{color:var(--ink)}
+.inv-card.shut{padding-top:7px; padding-bottom:7px; margin-bottom:7px}
+.inv-card.shut .inv-head{align-items:center}
+.inv-card.shut .inv-fold::before{transform:translateX(-2px) rotate(-45deg)}
+.inv-card.shut .who .muted{display:inline; margin-left:8px}
+.inv-card.shut .left{margin-left:auto; text-align:right}
+.inv-card.shut .sum{margin-left:0; white-space:nowrap}
+@media (max-width:640px){ /* what is left goes under the name, so the name has the width */
+  .inv-card.shut .inv-head{flex-wrap:wrap; gap:0 10px}
+  .inv-card.shut .who{flex:1 1 0}
+  .inv-card.shut .left{order:1; flex:1 0 100%; margin-left:0; padding-left:25px; text-align:left}
+}
+.inv-head .who{min-width:0; flex:1}
 .inv-head .muted{display:block}
 .inv-head .sum{font-weight:700; margin-left:auto; text-align:right; font-variant-numeric:tabular-nums}
 .inv-head .sum .muted{font-weight:400}

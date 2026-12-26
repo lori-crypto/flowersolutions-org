@@ -1,7 +1,7 @@
 // Invented data. Run: node --test lib/invoiceGroups.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupOf, lineKind, isMissed, differs } from "./invoiceGroups.ts";
+import { groupOf, lineKind, isMissed, differs, waiting } from "./invoiceGroups.ts";
 
 const ROUNDING = "DIFERENTE CALCUL ZECIMALE IMPORT EFACTURA 0.01";
 const real = (account, product_id = "P1") => ({ product_id, product_name: "X", account });
@@ -84,4 +84,13 @@ test("differs: another account or product, but goods against goods is the same",
   assert.equal(off(line("628.01", "371.01", { reasons: ["goods"] })), false); // said to be goods, and it was
   assert.equal(off(line("628.01", "628.01"), { decided: { product_id: "P1", account: "624" } }), true); // the decision counts, not the proposal
   assert.equal(off(line("624", "628.01"), { decided: true }), false);
+});
+
+test("waiting: questions and unapproved green lines, never goods, rounding, decided lines or an invoice that was not asked", () => {
+  const n = (...a) => waiting(...invoice(...a));
+  assert.equal(n("yellow", line("628.01"), green("628.01", "628.01"), sure("371.01"), rounding, done(line("628.01"))), 2);
+  assert.equal(n("yellow", line("628.01", "371.01")), 0, "missed goods");
+  assert.equal(n("new", null), 1, "no proposal at all");
+  assert.equal(n("green", done(green("628.01"))), 0);
+  for (const s of ["decided", "webshop_goods", "already_in", "rejected"]) assert.equal(n(s, line("628.01")), 0, s);
 });

@@ -1,12 +1,13 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase, withAuthRetry, signOutAndGo } from "@/lib/supabaseClient";
 import { useI18n } from "@/lib/i18n";
 import { TopNav, fetchMyCaps, capHas, routeForCaps, NoAccessScreen } from "@/lib/TopNav";
 import type { Company, Place, Reason } from "@/lib/invoiceEngine";
 import { accountName } from "@/lib/invoiceAccounts";
-import { groupOf, lineKind, isMissed, differs, type Group, type LineKind } from "@/lib/invoiceGroups";
+import { groupOf, lineKind, isMissed, differs, waiting, type Group, type LineKind } from "@/lib/invoiceGroups";
+import { readClosed, saveClosed } from "@/lib/invoiceFolds";
 import {
   loadTrial, loadMonth, findProducts, decide, markGoods, undoRule, switchOff, makeLive,
   type TrialData, type InvoiceRow, type LineRow, type Pick, type ProductRow, type ProposalRow, type Decision, type RuleRow,
@@ -27,12 +28,16 @@ export default function SzamlakPage() {
   const [data, setData] = useState<TrialData | null>(null);
   const [tab, setTab] = useState<"list" | "rules">("list");
   const [filter, setFilter] = useState<Group>("open");
+  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set()); // invoice ids, both companies
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; bad?: boolean } | null>(null);
 
   const refresh = useCallback(async (c: Company) => {
-    try { setData(await withAuthRetry(() => loadTrial(c))); }
-    catch (e) { setMsg({ text: (e as Error).message, bad: true }); }
+    try {
+      const d = await withAuthRetry(() => loadTrial(c));
+      setClosed(now => new Set([...now, ...readClosed(c).keys()]));
+      setData(d);
+    } catch (e) { setMsg({ text: (e as Error).message, bad: true }); }
   }, []);
 
   useEffect(() => {
@@ -80,6 +85,10 @@ export default function SzamlakPage() {
   const missed = data?.invoices.filter(i => isMissed(i, data)).length ?? 0;
   const shown = data?.invoices.filter(i => groupOf(i, data) === filter) ?? [];
   const trialRules = data?.rules.filter(r => r.trial) ?? [];
+  const fold = (ids: string[], shut: boolean) => {
+    setClosed(now => { const next = new Set(now); for (const id of ids) if (shut) next.add(id); else next.delete(id); return next; });
+    saveClosed(company, ids, shut, data?.invoices.map(i => i.id) ?? []);
+  };
   const goLive = (ids: string[]) => act(async () => {
     if ((await makeLive(ids)).length) throw new Error(t("inv_rule_conflict"));
   });
@@ -128,10 +137,15 @@ export default function SzamlakPage() {
                   <button key={f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
                     {t("inv_f_" + f)} ({count(f)}{f === "goods" && missed > 0 ? ", " + t("inv_missed_n").replace("{n}", String(missed)) : ""})</button>
                 ))}
+                {shown.length > 0 && <div className="inv-folds">
+                  <button className="inv-link" disabled={shown.every(i => closed.has(i.id))} onClick={() => fold(shown.map(i => i.id), true)}>{t("inv_close_all")}</button>
+                  <button className="inv-link" disabled={!shown.some(i => closed.has(i.id))} onClick={() => fold(shown.map(i => i.id), false)}>{t("inv_open_all")}</button>
+                </div>}
               </div>
               {filter === "goods" && missed > 0 && <p className="muted inv-hint">{t("inv_missed_hint").replace("{n}", String(missed))}</p>}
               {!shown.length && <div className="center-msg">{t(data.invoices.length ? "inv_none" : "inv_no_data")}</div>}
-              {shown.map(i => <Invoice key={i.id} inv={i} data={data} company={company} busy={busy} act={act} />)}
+              {shown.map(i => <Invoice key={i.id} inv={i} data={data} company={company} busy={busy} act={act}
+                shut={closed.has(i.id)} onFold={shut => fold([i.id], shut)} />)}
             </>}
       </main>
     </>
@@ -167,19 +181,43 @@ function Places({ list, count }: { list: (Omit<Place, "last"> & { last?: string 
 }
 
 type Act = (fn: () => Promise<unknown>) => Promise<void>;
-function Invoice({ inv, data, company, busy, act }: { inv: InvoiceRow; data: TrialData; company: Company; busy: boolean; act: Act }) {
+function Invoice({ inv, data, company, busy, act, shut, onFold }: {
+  inv: InvoiceRow; data: TrialData; company: Company; busy: boolean; act: Act; shut: boolean; onFold: (shut: boolean) => void;
+}) {
   const { t } = useI18n();
+  const [editing, setEditing] = useState<ReadonlySet<string>>(new Set()); // lines with the product search open
+  const edit = (id: string, on: boolean) => setEditing(now => { const next = new Set(now); if (on) next.add(id); else next.delete(id); return next; });
+  const head = useRef<HTMLDivElement>(null), wasAt = useRef<number | null>(null);
+  const toggle = () => { wasAt.current = head.current!.getBoundingClientRect().top; onFold(!shut); };
+  // the header stays where it was clicked, whatever the page does below it
+  useLayoutEffect(() => {
+    if (wasAt.current === null) return;
+    window.scrollBy(0, head.current!.getBoundingClientRect().top - Math.max(0, wasAt.current));
+    wasAt.current = null;
+  }, [shut]);
+  const left = waiting(inv, data);
   const group = groupOf(inv, data), asked = ["green", "yellow", "new", "decided"].includes(inv.status); // the others were never up for a decision
   const own = data.rules.filter(r => r.inv_suppliers.id === inv.inv_suppliers.id), goodsRule = own.find(r => r.kind === "webshop_goods");
   return (
-    <section className={"inv-card " + group}>
-      <div className="inv-head">
+    <section className={"inv-card " + group + (shut ? " shut" : "")}>
+      <div className="inv-head" ref={head} onClick={e => {
+        if ((e.target as Element).closest("a, button") || window.getSelection()?.type === "Range") return; // its own job, or copying the number
+        toggle();
+      }}>
+        <button type="button" className="inv-fold" aria-expanded={!shut} aria-controls={"inv-" + inv.id}
+          aria-label={`${t("inv_details")}: ${inv.inv_suppliers.name} ${inv.series} ${inv.number}`} onClick={toggle} />
         <div className="who">
           <b>{inv.inv_suppliers.name}</b>
-          <span className="muted">{inv.inv_suppliers.tax_id_shown} · {inv.series} {inv.number} · {inv.doc_date}</span>
+          <span className="muted">{!shut && inv.inv_suppliers.tax_id_shown + " · "}{inv.series} {inv.number} · {inv.doc_date}</span>
         </div>
-        <div className="sum">{money(inv.gross)} {inv.currency}<span className="muted">{t("inv_net")} {money(inv.net)} · {t("inv_vat")} {money(inv.vat)}</span></div>
+        {shut && <div className="left">
+          {editing.size > 0 && <span className="inv-why">{t("inv_unsaved")}</span>}
+          <span className={"inv-why" + (left ? "" : " goods")}>{t("inv_waiting").replace("{n}", String(left))}</span>
+        </div>}
+        <div className="sum">{money(inv.gross)} {inv.currency}{!shut && <span className="muted">{t("inv_net")} {money(inv.net)} · {t("inv_vat")} {money(inv.vat)}</span>}</div>
       </div>
+      {/* hidden, not removed: a choice begun in it is still there when it opens */}
+      <div id={"inv-" + inv.id} hidden={shut}>
       {!asked && <div className="inv-whys">{inv.reasons.includes("goods") ? <Goods /> : <span className="inv-why goods">{t("inv_s_" + inv.status)}</span>}</div>}
       {group === "goods" && isMissed(inv, data) && <div className="inv-whys"><span className="inv-why">{t("inv_missed")}</span></div>}
       {asked && inv.reasons.length > 0 && group !== "done" && <div className="inv-whys"><Reasons codes={inv.reasons} /></div>}
@@ -192,17 +230,19 @@ function Invoice({ inv, data, company, busy, act }: { inv: InvoiceRow; data: Tri
         const decision = data.decisions.get(l.id);
         // a rule that came back after an undo carries this line too, but it is not what was decided here
         const rule = decision && data.rules.find(r => r.source_line_id === l.id && r.product_id === decision.product_id && r.account === decision.account);
-        return <Line key={l.id} line={l} head={inv.reasons} proposal={data.proposals.get(l.id)} decision={decision} kind={lineKind(l, data)} off={differs(l, data)} asked={asked} rule={rule} company={company} busy={busy} act={act} />;
+        return <Line key={l.id} line={l} head={inv.reasons} proposal={data.proposals.get(l.id)} decision={decision} kind={lineKind(l, data)} off={differs(l, data)} asked={asked} rule={rule} company={company} busy={busy} act={act}
+          editing={editing.has(l.id)} setEditing={on => edit(l.id, on)} />;
       })}
+      </div>
     </section>
   );
 }
 
-function Line({ line, head, proposal: p, decision, kind, off, asked, rule, company, busy, act }: {
+function Line({ line, head, proposal: p, decision, kind, off, asked, rule, company, busy, act, editing, setEditing }: {
   line: LineRow; head: Reason[]; proposal?: ProposalRow; decision?: Decision; kind: LineKind; off: boolean; asked: boolean; rule?: RuleRow; company: Company; busy: boolean; act: Act;
+  editing: boolean; setEditing: (on: boolean) => void;
 }) {
   const { t } = useI18n();
-  const [editing, setEditing] = useState(false);
   const own = p?.reasons.filter(r => !head.includes(r)) ?? [];
   const offer: Pick | null = p?.product_id && p.account ? { product_id: p.product_id, name: p.product_name, account: p.account } : null;
   const save = (pick: Pick, kind: "text" | "supplier" | null) => act(async () => { await decide(line, p?.id ?? null, pick, kind); setEditing(false); });

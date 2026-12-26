@@ -21,10 +21,15 @@ export function lineKind(l: Line, data: Stored): LineKind {
   return "question";
 }
 
+const asking = (inv: Inv) => ["green", "yellow", "new"].includes(inv.status);
+/** How many lines still wait for a person: a green one too, until it is approved. */
+export const waiting = (inv: Inv, data: Stored) =>
+  asking(inv) ? inv.inv_lines.filter(l => ["question", "green"].includes(lineKind(l, data))).length : 0;
+
 export function groupOf(inv: Inv, data: Stored): Group {
   if (inv.status === "decided") return "done";
   if (inv.status === "webshop_goods") return "goods";
-  if (!["green", "yellow", "new"].includes(inv.status)) return "other";
+  if (!asking(inv)) return "other";
   const kinds = new Set(inv.inv_lines.map(l => lineKind(l, data)));
   if (kinds.has("question")) return "open";
   if (kinds.has("green")) return "green";
