@@ -6,7 +6,7 @@ import { useI18n } from "@/lib/i18n";
 import { TopNav, fetchMyCaps, capHas, routeForCaps, NoAccessScreen } from "@/lib/TopNav";
 import type { Company, Place, Reason } from "@/lib/invoiceEngine";
 import { accountName } from "@/lib/invoiceAccounts";
-import { groupOf, lineKind, isMissed, differs, waiting, sameAs, asBooked, allBooked, type Group, type LineKind } from "@/lib/invoiceGroups";
+import { groupOf, lineKind, isMissed, differs, waiting, sameAs, asBooked, allBooked, tellApart, type Group, type LineKind } from "@/lib/invoiceGroups";
 import { readClosed, saveClosed } from "@/lib/invoiceFolds";
 import {
   loadTrial, loadMonth, findProducts, decideLines, markGoods, undoRule, switchOff, makeLive,
@@ -300,13 +300,15 @@ function Line({ line, head, proposal: p, decision, kind, off, asked, rule, compa
   editing: boolean; setEditing: (on: boolean) => void;
 }) {
   const { t } = useI18n();
-  const many = (key: string, n: number) => n > 1 ? t(key + "_n").replace("{n}", String(n)) : t(key);
+  const many = (key: string, n: number, x = "") => (n > 1 ? t(key + "_n").replace("{n}", String(n)) : t(key)).replace("{x}", () => x);
   const own = p?.reasons.filter(r => !head.includes(r)) ?? [];
   const offer: Pick | null = p?.product_id && p.account ? { product_id: p.product_id, name: p.product_name, account: p.account } : null;
   const quiet = kind === "goods" || kind === "rounding"; // nothing to decide
   const wrong = kind === "missed" && off; // goods, but tipped elsewhere: "Good" would only store the mistake
   const booked = p?.similar_to.booked;
   const other = real && (offer?.product_id !== real.product_id || offer.account !== real.account) ? real : null; // "Good" would not say this
+  // the machine and the real booking say different things: the buttons name what differs, and none of them stands out
+  const [mine, theirs] = offer && other ? tellApart(offer, other) : ["", ""];
   const past = p?.similar_to, latest = past?.latest ?? [], places = past?.places ?? past?.textTargets ?? [];
   const textPlaces = past?.places ? past.basis === "text" : places.length > 0;
   const warn = !decision && !quiet && textPlaces && places.length > 1; // then the list stands in the open, not in the fold
@@ -322,8 +324,8 @@ function Line({ line, head, proposal: p, decision, kind, off, asked, rule, compa
       {decision
         ? <div className="inv-offer done">✓ {t("inv_decided")}: <Target name={decision.product_name} id={decision.product_id} account={decision.account} /></div>
         : quiet ? <div className="inv-offer">{kind === "goods" ? <Goods /> : <span className="inv-why goods">{t("inv_rounding")}</span>} <span className="muted">{t("inv_goods_line")}</span></div>
-        : <div className={"inv-offer" + (p?.green ? " green" : "")}>
-            {offer ? <><Target name={offer.name} id={offer.product_id} account={offer.account} /> <span className="muted">{t("inv_src_" + p!.source)}</span></>
+        : <div className={"inv-offer" + (p?.green && !other ? " green" : "")}>
+            {offer ? <>{t("inv_offer")}: <Target name={offer.name} id={offer.product_id} account={offer.account} /> <span className="muted">{t("inv_src_" + p!.source)}</span></>
               : <span className="muted">{t("inv_no_proposal")}</span>}
             <Reasons codes={own} />
           </div>}
@@ -347,14 +349,14 @@ function Line({ line, head, proposal: p, decision, kind, off, asked, rule, compa
       {editing ? <Finder company={company} canText={!!line.text_norm} start={offer} busy={busy} same={sameText} onSave={onSave} onClose={() => setEditing(false)} />
         : asked && <div className="inv-acts">
             {!decision && !quiet && offer && !wrong && <>
-              <button className="inv-btn main" disabled={busy} onClick={() => onSave(offer, null, "offer")}>{many("inv_ok", same)}</button>
-              {same > 1 && <button className="inv-btn" disabled={busy} onClick={() => onSave(offer, null, null)}>{t("inv_only_this")}</button>}
-              {p!.source === "tip" && line.text_norm && <button className="inv-btn" disabled={busy} onClick={() => onSave(offer, "text", "offer")}>{many("inv_ok_rule", same)}</button>}
+              <button className={"inv-btn" + (other ? "" : " main")} disabled={busy} onClick={() => onSave(offer, null, "offer")}>{many(other ? "inv_ok_offer" : "inv_ok", same, mine)}</button>
+              {same > 1 && <button className="inv-btn" disabled={busy} onClick={() => onSave(offer, null, null)}>{t("inv_only_this")}{other && ": " + mine}</button>}
+              {p!.source === "tip" && line.text_norm && <button className="inv-btn" disabled={busy} onClick={() => onSave(offer, "text", "offer")}>{many(other ? "inv_ok_offer_rule" : "inv_ok_rule", same, mine)}</button>}
             </>}
             {other && <>
-              <button className={"inv-btn" + (offer ? "" : " main")} disabled={busy} onClick={() => onSave(other, null, "booked")}>{many("inv_ok_booked", sameBooked)}</button>
+              <button className={"inv-btn" + (offer ? "" : " main")} disabled={busy} onClick={() => onSave(other, null, "booked")}>{many(offer ? "inv_ok_real" : "inv_ok_booked", sameBooked, theirs)}</button>
               {!offer && sameBooked > 1 && <button className="inv-btn" disabled={busy} onClick={() => onSave(other, null, null)}>{t("inv_only_this")}</button>}
-              {line.text_norm.trim() && <button className="inv-btn" disabled={busy} onClick={() => onSave(other, "text", "booked")}>{many("inv_ok_booked_rule", sameBooked)}</button>}
+              {line.text_norm.trim() && <button className="inv-btn" disabled={busy} onClick={() => onSave(other, "text", "booked")}>{many(offer ? "inv_ok_real_rule" : "inv_ok_booked_rule", sameBooked, theirs)}</button>}
             </>}
             <button className="inv-btn" disabled={busy} onClick={() => setEditing(true)}>{t("inv_change")}</button>
           </div>}

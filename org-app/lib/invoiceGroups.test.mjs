@@ -1,7 +1,7 @@
 // Invented data. Run: node --test lib/invoiceGroups.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupOf, lineKind, isMissed, differs, waiting, sameAs, asBooked, allBooked } from "./invoiceGroups.ts";
+import { groupOf, lineKind, isMissed, differs, waiting, sameAs, asBooked, allBooked, tellApart } from "./invoiceGroups.ts";
 
 const ROUNDING = "DIFERENTE CALCUL ZECIMALE IMPORT EFACTURA 0.01";
 const real = (account, product_id = "P1") => ({ product_id, product_name: "X", account });
@@ -129,4 +129,13 @@ test("sameAs by the real booking", () => {
   const data = { proposals: new Map(p.map((x, k) => [String(k), x])), decisions: new Map() };
   const lines = p.map((_, k) => ({ id: String(k), text: "X", text_norm: "X", vat_treatment: "normal" }));
   assert.deepEqual([0, 1, 2, 3, 4, 5].map(k => sameAs(lines[k], lines, data, "booked").map(l => +l.id)), [[1], [0], [], [], [], []]);
+});
+
+test("tellApart: the account, else the product's name, else its number", () => {
+  const c = (product_id, name, account) => ({ product_id, name, account }), long = "Servicii de transport international ";
+  assert.deepEqual(tellApart(c("1", "A", "627"), c("1", "A", "624")), ["627", "624"]);
+  assert.deepEqual(tellApart(c("1", "Curier", "624"), c("2", "Transport", "624")), ["Curier", "Transport"]);
+  assert.deepEqual(tellApart(c("1", "Curier", "624"), c("2", long, "624")), ["Curier", "Servicii de transport internati…"]);
+  assert.deepEqual(tellApart(c("1", long + "A", "624"), c("2", long + "B", "624")), ["1", "2"]);
+  assert.deepEqual([tellApart(c("1", null, "624"), c("2", "B", "624")), tellApart(c("1", " ", "624"), c("2", "B", "624"))], [["1", "2"], ["1", "2"]]);
 });

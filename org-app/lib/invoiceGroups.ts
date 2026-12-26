@@ -76,3 +76,11 @@ export function allBooked(inv: Pick<InvoiceRow, "status" | "inv_lines">, data: S
   const lines = asking(inv) ? inv.inv_lines.filter(l => waits(l, data)) : [];
   return lines.every(l => asBooked(l, data)) ? lines : [];
 }
+
+type Choice = { product_id: string; name: string | null; account: string };
+/** A short name for each of two different choices, by what differs: the account, else the product's name, else its number. */
+export function tellApart(a: Choice, b: Choice): [string, string] {
+  if (a.account !== b.account) return [a.account, b.account];
+  const short = (c: Choice) => { const n = (c.name ?? "").trim(); return n.length > 32 ? n.slice(0, 31).trimEnd() + "…" : n; };
+  return short(a) && short(b) && short(a) !== short(b) ? [short(a), short(b)] : [a.product_id, b.product_id];
+}
