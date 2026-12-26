@@ -6,10 +6,10 @@ import { useI18n } from "@/lib/i18n";
 import { TopNav, fetchMyCaps, capHas, routeForCaps, NoAccessScreen } from "@/lib/TopNav";
 import type { Company, Place, Reason } from "@/lib/invoiceEngine";
 import { accountName } from "@/lib/invoiceAccounts";
-import { groupOf, lineKind, isMissed, differs, waiting, type Group, type LineKind } from "@/lib/invoiceGroups";
+import { groupOf, lineKind, isMissed, differs, waiting, sameAs, type Group, type LineKind } from "@/lib/invoiceGroups";
 import { readClosed, saveClosed } from "@/lib/invoiceFolds";
 import {
-  loadTrial, loadMonth, findProducts, decide, markGoods, undoRule, switchOff, makeLive,
+  loadTrial, loadMonth, findProducts, decideLines, markGoods, undoRule, switchOff, makeLive,
   type TrialData, type InvoiceRow, type LineRow, type Pick, type ProductRow, type ProposalRow, type Decision, type RuleRow,
 } from "@/lib/invoices";
 
@@ -29,15 +29,22 @@ export default function SzamlakPage() {
   const [tab, setTab] = useState<"list" | "rules">("list");
   const [filter, setFilter] = useState<Group>("open");
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set()); // invoice ids, both companies
+  // What was worked on stays in the list it was opened from, until the person moves on. With `shut` it is finished: folded
+  // here only, not among the closed ones the browser keeps.
+  const [held, setHeld] = useState<ReadonlyMap<string, Held>>(new Map());
+  const [note, setNote] = useState<Note | null>(null); // the last answer to a button, shown beside it
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; bad?: boolean } | null>(null);
+  const moveOn = () => { setHeld(new Map()); setNote(null); };
 
-  const refresh = useCallback(async (c: Company) => {
+  const refresh = useCallback(async (c: Company, along?: (d: TrialData) => void) => {
     try {
       const d = await withAuthRetry(() => loadTrial(c));
       setClosed(now => new Set([...now, ...readClosed(c).keys()]));
+      along?.(d); // drawn together with the new data
       setData(d);
-    } catch (e) { setMsg({ text: (e as Error).message, bad: true }); }
+      return true;
+    } catch (e) { setMsg({ text: (e as Error).message, bad: true }); return false; }
   }, []);
 
   useEffect(() => {
@@ -56,7 +63,7 @@ export default function SzamlakPage() {
   }, [router, refresh]);
 
   const switchCompany = async (c: Company) => {
-    setCompany(c); setData(null); setMsg(null); setBusy(true);
+    setCompany(c); setData(null); setMsg(null); moveOn(); setBusy(true);
     await refresh(c);
     setBusy(false);
   };
@@ -64,17 +71,27 @@ export default function SzamlakPage() {
     setBusy(true); setMsg({ text: t("inv_loading") });
     try {
       const r = await loadMonth(company, month);
-      await refresh(company);
+      await refresh(company, moveOn);
       setMsg({ text: t("inv_loaded").replace("{n}", String(r.invoices)).replace("{a}", String(r.added)).replace("{p}", String(r.proposals)) });
     } catch (e) { setMsg({ text: t((e as Error).message === "no_key" ? "inv_no_key" : "inv_failed"), bad: true }); }
     finally { setBusy(false); }
   };
   /** Runs one write, then shows what is stored now. */
-  const act = async (fn: () => Promise<unknown>) => {
-    setBusy(true); setMsg(null);
-    try { await withAuthRetry(async () => { await fn(); }); }
-    catch (e) { setMsg({ text: (e as Error).message, bad: true }); }
-    await refresh(company);
+  const act: Act = async (fn, at) => {
+    setBusy(true); setMsg(null); setNote(null);
+    let said: Said | null = null;
+    try { said = await withAuthRetry(async () => (await fn()) ?? null); }
+    catch (e) { said = { bad: true, text: at ? t("inv_not_saved") + " " + (e as Error).message : (e as Error).message }; }
+    const wait = (d: TrialData | null) => { const i = d?.invoices.find(x => x.id === at?.inv); return i && d ? waiting(i, d) : 0; };
+    let finished = false;
+    const fresh = await refresh(company, d => {
+      if (!at) return;
+      finished = at.goods ? !said?.bad : wait(data) > 0 && wait(d) === 0;
+      setHeld(now => new Map(now).set(at.inv, finished ? { shut: true, goods: at.goods } : now.get(at.inv) ?? {}));
+    });
+    if (finished && said?.bad) said = null; // the answer got lost, the saving did not
+    if (!fresh && !said?.bad) said = { bad: true, text: t("inv_stale") };
+    if (said) { setMsg(said); if (at) setNote({ ...at, ...said }); }
     setBusy(false);
   };
 
@@ -83,11 +100,15 @@ export default function SzamlakPage() {
 
   const count = (f: Group) => data?.invoices.filter(i => groupOf(i, data) === f).length ?? 0;
   const missed = data?.invoices.filter(i => isMissed(i, data)).length ?? 0;
-  const shown = data?.invoices.filter(i => groupOf(i, data) === filter) ?? [];
+  const shown = data?.invoices.filter(i => groupOf(i, data) === filter || held.has(i.id)) ?? [];
+  const isShut = (id: string) => held.get(id)?.shut ?? closed.has(id);
   const trialRules = data?.rules.filter(r => r.trial) ?? [];
   const fold = (ids: string[], shut: boolean) => {
-    setClosed(now => { const next = new Set(now); for (const id of ids) if (shut) next.add(id); else next.delete(id); return next; });
-    saveClosed(company, ids, shut, data?.invoices.map(i => i.id) ?? []);
+    const own = ids.filter(id => held.get(id)?.shut !== undefined), kept = ids.filter(id => !own.includes(id));
+    if (own.length) setHeld(now => new Map([...now].map(([id, h]) => [id, own.includes(id) ? { ...h, shut } : h])));
+    if (!kept.length) return;
+    setClosed(now => { const next = new Set(now); for (const id of kept) if (shut) next.add(id); else next.delete(id); return next; });
+    saveClosed(company, kept, shut, data?.invoices.map(i => i.id) ?? []);
   };
   const goLive = (ids: string[]) => act(async () => {
     if ((await makeLive(ids)).length) throw new Error(t("inv_rule_conflict"));
@@ -116,7 +137,7 @@ export default function SzamlakPage() {
             </select>
           </label>
           <label>{t("inv_month")}
-            <input type="month" value={month} disabled={busy} onChange={e => setMonth(e.target.value)} />
+            <input type="month" value={month} disabled={busy} onChange={e => { setMonth(e.target.value); moveOn(); }} />
           </label>
           <button className="inv-btn main" disabled={busy || !month} onClick={load}>
             {t(data?.invoices.length ? "inv_recalc" : "inv_load")}
@@ -134,18 +155,18 @@ export default function SzamlakPage() {
           : <>
               <div className="inv-chips">
                 {(["open", "goods", "green", "done", "other"] as Group[]).map(f => (
-                  <button key={f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
+                  <button key={f} className={filter === f ? "on" : ""} onClick={() => { setFilter(f); moveOn(); }}>
                     {t("inv_f_" + f)} ({count(f)}{f === "goods" && missed > 0 ? ", " + t("inv_missed_n").replace("{n}", String(missed)) : ""})</button>
                 ))}
                 {shown.length > 0 && <div className="inv-folds">
-                  <button className="inv-link" disabled={shown.every(i => closed.has(i.id))} onClick={() => fold(shown.map(i => i.id), true)}>{t("inv_close_all")}</button>
-                  <button className="inv-link" disabled={!shown.some(i => closed.has(i.id))} onClick={() => fold(shown.map(i => i.id), false)}>{t("inv_open_all")}</button>
+                  <button className="inv-link" disabled={shown.every(i => isShut(i.id))} onClick={() => fold(shown.map(i => i.id), true)}>{t("inv_close_all")}</button>
+                  <button className="inv-link" disabled={!shown.some(i => isShut(i.id))} onClick={() => fold(shown.map(i => i.id), false)}>{t("inv_open_all")}</button>
                 </div>}
               </div>
               {filter === "goods" && missed > 0 && <p className="muted inv-hint">{t("inv_missed_hint").replace("{n}", String(missed))}</p>}
               {!shown.length && <div className="center-msg">{t(data.invoices.length ? "inv_none" : "inv_no_data")}</div>}
               {shown.map(i => <Invoice key={i.id} inv={i} data={data} company={company} busy={busy} act={act}
-                shut={closed.has(i.id)} onFold={shut => fold([i.id], shut)} />)}
+                shut={isShut(i.id)} held={held.get(i.id)} note={note?.inv === i.id ? note : null} onFold={shut => fold([i.id], shut)} />)}
             </>}
       </main>
     </>
@@ -180,26 +201,47 @@ function Places({ list, count }: { list: (Omit<Place, "last"> & { last?: string 
   );
 }
 
-type Act = (fn: () => Promise<unknown>) => Promise<void>;
-function Invoice({ inv, data, company, busy, act, shut, onFold }: {
-  inv: InvoiceRow; data: TrialData; company: Company; busy: boolean; act: Act; shut: boolean; onFold: (shut: boolean) => void;
+type Held = { shut?: boolean; goods?: boolean };
+type Said = { text: string; bad?: boolean };
+type At = { inv: string; line?: string; goods?: boolean }; // whose button it was; goods: "This is goods"
+type Note = Said & At;
+type Act = (fn: () => Promise<Said | null | void>, at?: At) => Promise<void>;
+function Beside({ note }: { note: Note | null }) {
+  const at = useRef<HTMLDivElement>(null);
+  // lines saved above it lose their buttons, and Safari lets the page slide away with that
+  useEffect(() => { at.current?.scrollIntoView({ block: "nearest" }); }, [note]);
+  return note && <div ref={at} className={"inv-msg" + (note.bad ? " bad" : "")} role="alert">{note.text}</div>;
+}
+
+function Invoice({ inv, data, company, busy, act, shut, held, note, onFold }: {
+  inv: InvoiceRow; data: TrialData; company: Company; busy: boolean; act: Act; shut: boolean; held?: Held; note: Note | null; onFold: (shut: boolean) => void;
 }) {
   const { t } = useI18n();
   const [editing, setEditing] = useState<ReadonlySet<string>>(new Set()); // lines with the product search open
   const edit = (id: string, on: boolean) => setEditing(now => { const next = new Set(now); if (on) next.add(id); else next.delete(id); return next; });
   const head = useRef<HTMLDivElement>(null), wasAt = useRef<number | null>(null);
   const toggle = () => { wasAt.current = head.current!.getBoundingClientRect().top; onFold(!shut); };
+  const finished = shut && !!held?.shut;
   // the header stays where it was clicked, whatever the page does below it
   useLayoutEffect(() => {
-    if (wasAt.current === null) return;
-    window.scrollBy(0, head.current!.getBoundingClientRect().top - Math.max(0, wasAt.current));
+    const top = head.current!.getBoundingClientRect().top;
+    if (wasAt.current !== null) window.scrollBy(0, top - Math.max(0, wasAt.current));
+    else if (finished && top < 0) window.scrollBy(0, top - 12); // finished with a button far below its header
     wasAt.current = null;
-  }, [shut]);
+  }, [shut, finished]);
   const left = waiting(inv, data);
   const group = groupOf(inv, data), asked = ["green", "yellow", "new", "decided"].includes(inv.status); // the others were never up for a decision
   const own = data.rules.filter(r => r.inv_suppliers.id === inv.inv_suppliers.id), goodsRule = own.find(r => r.kind === "webshop_goods");
+  const ready = held && left === 0 && group === "done" ? "inv_all_done" : held?.goods && goodsRule ? "inv_goods_done" : null;
+  const others = (l: LineRow, by: "text" | "offer") => sameAs(l, inv.inv_lines, data, by).filter(x => !editing.has(x.id)); // another choice was begun there
+  const save = (l: LineRow, pick: Pick, rule: "text" | "supplier" | null, more: LineRow[]) => act(async () => {
+    const r = await decideLines([...more, l], data, pick, rule, data.decisions.has(l.id) ? l.id : undefined);
+    if (r.left) return { bad: true, text: (r.saved ? t("inv_part_saved").replace("{k}", String(r.saved)).replace("{n}", String(r.left)) : t("inv_not_saved")) + " " + r.error };
+    edit(l.id, false);
+    return r.skipped ? { text: t("inv_skipped").replace("{n}", String(r.skipped)) } : null;
+  }, { inv: inv.id, line: l.id });
   return (
-    <section className={"inv-card " + group + (shut ? " shut" : "")}>
+    <section className={"inv-card " + group + (shut ? " shut" : "") + (ready ? " ready" : "")}>
       <div className="inv-head" ref={head} onClick={e => {
         if ((e.target as Element).closest("a, button") || window.getSelection()?.type === "Range") return; // its own job, or copying the number
         toggle();
@@ -210,9 +252,10 @@ function Invoice({ inv, data, company, busy, act, shut, onFold }: {
           <b>{inv.inv_suppliers.name}</b>
           <span className="muted">{!shut && inv.inv_suppliers.tax_id_shown + " · "}{inv.series} {inv.number} · {inv.doc_date}</span>
         </div>
-        {shut && <div className="left">
-          {editing.size > 0 && <span className="inv-why">{t("inv_unsaved")}</span>}
-          <span className={"inv-why" + (left ? "" : " goods")}>{t("inv_waiting").replace("{n}", String(left))}</span>
+        {(shut || ready) && <div className="left">
+          {note?.bad && <span className="inv-why off">{t("inv_not_saved")}</span>}
+          {shut && editing.size > 0 && <span className="inv-why">{t("inv_unsaved")}</span>}
+          {ready ? <span className="inv-why ready">{t(ready)}</span> : <span className={"inv-why" + (left ? "" : " goods")}>{t("inv_waiting").replace("{n}", String(left))}</span>}
         </div>}
         <div className="sum">{money(inv.gross)} {inv.currency}{!shut && <span className="muted">{t("inv_net")} {money(inv.net)} · {t("inv_vat")} {money(inv.vat)}</span>}</div>
       </div>
@@ -223,14 +266,18 @@ function Invoice({ inv, data, company, busy, act, shut, onFold }: {
       {asked && inv.reasons.length > 0 && group !== "done" && <div className="inv-whys"><Reasons codes={inv.reasons} /></div>}
       {asked && (group === "open" || group === "goods") && (goodsRule
         ? <div className="inv-note">{t("inv_goods_made")}{" "}
-            <button className="inv-link" disabled={busy} onClick={() => act(() => switchOff(goodsRule.id))}>{t("inv_rule_undo")}</button></div>
+            <button className="inv-link" disabled={busy} onClick={() => act(() => switchOff(goodsRule.id), { inv: inv.id })}>{t("inv_rule_undo")}</button></div>
         : !own.some(r => r.kind === "supplier") && <div className="inv-acts"><button className="inv-btn" disabled={busy}
-            onClick={() => { if (confirm(t("inv_goods_sure").replace("{n}", inv.inv_suppliers.name))) act(() => markGoods(inv)); }}>{t("inv_goods_btn")}</button></div>)}
+            onClick={() => { if (confirm(t("inv_goods_sure").replace("{n}", inv.inv_suppliers.name))) act(() => markGoods(inv), { inv: inv.id, goods: true }); }}>{t("inv_goods_btn")}</button></div>)}
+      {!note?.line && <Beside note={note} />}
       {inv.inv_lines.map(l => {
         const decision = data.decisions.get(l.id);
         // a rule that came back after an undo carries this line too, but it is not what was decided here
         const rule = decision && data.rules.find(r => r.source_line_id === l.id && r.product_id === decision.product_id && r.account === decision.account);
-        return <Line key={l.id} line={l} head={inv.reasons} proposal={data.proposals.get(l.id)} decision={decision} kind={lineKind(l, data)} off={differs(l, data)} asked={asked} rule={rule} company={company} busy={busy} act={act}
+        return <Line key={l.id} line={l} head={inv.reasons} proposal={data.proposals.get(l.id)} decision={decision} kind={lineKind(l, data)} off={differs(l, data)} asked={asked} rule={rule} company={company} busy={busy}
+          same={others(l, "offer").length + 1} sameText={others(l, "text").length + 1} note={note?.line === l.id ? note : null}
+          onUndo={id => act(() => undoRule(id), { inv: inv.id, line: l.id })}
+          onSave={(pick, kind, from) => save(l, pick, kind, from ? others(l, from) : [])}
           editing={editing.has(l.id)} setEditing={on => edit(l.id, on)} />;
       })}
       </div>
@@ -238,20 +285,24 @@ function Invoice({ inv, data, company, busy, act, shut, onFold }: {
   );
 }
 
-function Line({ line, head, proposal: p, decision, kind, off, asked, rule, company, busy, act, editing, setEditing }: {
-  line: LineRow; head: Reason[]; proposal?: ProposalRow; decision?: Decision; kind: LineKind; off: boolean; asked: boolean; rule?: RuleRow; company: Company; busy: boolean; act: Act;
+// `from`: together with the lines of the same proposal or of the same wording; null: this line only
+type Save = (pick: Pick, rule: "text" | "supplier" | null, from: "offer" | "text" | null) => void;
+function Line({ line, head, proposal: p, decision, kind, off, asked, rule, company, busy, same, sameText, note, onUndo, onSave, editing, setEditing }: {
+  line: LineRow; head: Reason[]; proposal?: ProposalRow; decision?: Decision; kind: LineKind; off: boolean; asked: boolean; rule?: RuleRow; company: Company; busy: boolean;
+  same: number; sameText: number; // how many lines wait for the same answer, this one included
+  note: Note | null; onUndo: (rule: string) => void; onSave: Save;
   editing: boolean; setEditing: (on: boolean) => void;
 }) {
   const { t } = useI18n();
+  const many = (key: string, n: number) => n > 1 ? t(key + "_n").replace("{n}", String(n)) : t(key);
   const own = p?.reasons.filter(r => !head.includes(r)) ?? [];
   const offer: Pick | null = p?.product_id && p.account ? { product_id: p.product_id, name: p.product_name, account: p.account } : null;
-  const save = (pick: Pick, kind: "text" | "supplier" | null) => act(async () => { await decide(line, p?.id ?? null, pick, kind); setEditing(false); });
   const quiet = kind === "goods" || kind === "rounding"; // nothing to decide
   const wrong = kind === "missed" && off; // goods, but tipped elsewhere: "Good" would only store the mistake
   const booked = p?.similar_to.booked;
   const past = p?.similar_to, latest = past?.latest ?? [], places = past?.places ?? past?.textTargets ?? [];
-  const sameText = past?.places ? past.basis === "text" : places.length > 0;
-  const warn = !decision && !quiet && sameText && places.length > 1; // then the list stands in the open, not in the fold
+  const textPlaces = past?.places ? past.basis === "text" : places.length > 0;
+  const warn = !decision && !quiet && textPlaces && places.length > 1; // then the list stands in the open, not in the fold
   const list = <Places list={places} count={past?.placeCount ?? places.length} />;
 
   return (
@@ -274,32 +325,37 @@ function Line({ line, head, proposal: p, decision, kind, off, asked, rule, compa
         {kind === "missed" && <> <Goods /> <span className="muted">{t("inv_goods_line")}</span></>}</div>}
       {rule && <div className="inv-note">
         {t(rule.kind === "supplier" ? "inv_rule_made_s" : "inv_rule_made")} {t("inv_rule_recalc")}{" "}
-        <button className="inv-link" disabled={busy} onClick={() => act(() => undoRule(rule.id))}>{t("inv_rule_undo")}</button>
+        <button className="inv-link" disabled={busy} onClick={() => onUndo(rule.id)}>{t("inv_rule_undo")}</button>
       </div>}
 
       {warn && <div className="inv-note warn">{t("inv_targets")}{list}</div>}
       {p && <details className="inv-past"><summary>{t("inv_past")}</summary>
         {warn ? <p className="muted">{t("inv_places_above")}</p>
-          : places.length > 0 && <>{t(sameText ? "inv_places_text" : line.text.trim() ? "inv_places_other" : "inv_places_blank")}{list}</>}
+          : places.length > 0 && <>{t(textPlaces ? "inv_places_text" : line.text.trim() ? "inv_places_other" : "inv_places_blank")}{list}</>}
         {!past?.places && latest.length > 0 && <p className="muted">{t("inv_places_later")}</p>}
         {latest.length ? <>{t("inv_latest")}<ul>{latest.map(x => <li key={x.invoiceId}><span className="muted">{x.date}</span> {x.text || "–"} → <Target name={x.productName} id={x.productId} account={x.account} /></li>)}</ul></>
           : <p className="muted">{t("inv_no_latest")}</p>}
       </details>}
 
-      {editing ? <Finder company={company} canText={!!line.text_norm} start={offer} busy={busy} onSave={save} onClose={() => setEditing(false)} />
+      {editing ? <Finder company={company} canText={!!line.text_norm} start={offer} busy={busy} same={sameText} onSave={onSave} onClose={() => setEditing(false)} />
         : asked && <div className="inv-acts">
-            {!decision && !quiet && offer && !wrong && <button className="inv-btn main" disabled={busy} onClick={() => save(offer, null)}>{t("inv_ok")}</button>}
-            {!decision && !quiet && offer && !wrong && p!.source === "tip" && line.text_norm && <button className="inv-btn" disabled={busy} onClick={() => save(offer, "text")}>{t("inv_ok_rule")}</button>}
+            {!decision && !quiet && offer && !wrong && <>
+              <button className="inv-btn main" disabled={busy} onClick={() => onSave(offer, null, "offer")}>{many("inv_ok", same)}</button>
+              {same > 1 && <button className="inv-btn" disabled={busy} onClick={() => onSave(offer, null, null)}>{t("inv_only_this")}</button>}
+              {p!.source === "tip" && line.text_norm && <button className="inv-btn" disabled={busy} onClick={() => onSave(offer, "text", "offer")}>{many("inv_ok_rule", same)}</button>}
+            </>}
             <button className="inv-btn" disabled={busy} onClick={() => setEditing(true)}>{t("inv_change")}</button>
           </div>}
+      <Beside note={note} />
     </div>
   );
 }
 
-function Finder({ company, canText, start, busy, onSave, onClose }: {
-  company: Company; canText: boolean; start: Pick | null; busy: boolean; onSave: (p: Pick, kind: "text" | "supplier" | null) => void; onClose: () => void;
+function Finder({ company, canText, start, busy, same, onSave, onClose }: {
+  company: Company; canText: boolean; start: Pick | null; busy: boolean; same: number; onSave: Save; onClose: () => void;
 }) {
   const { t } = useI18n();
+  const many = (key: string) => same > 1 ? t(key + "_n").replace("{n}", String(same)) : t(key);
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<ProductRow[] | null>(null);
   const [err, setErr] = useState("");
@@ -334,9 +390,10 @@ function Finder({ company, canText, start, busy, onSave, onClose }: {
         <span className="inv-acct-name" aria-live="polite">{accountName(pick.account)}</span>
       </div>}
       <div className="inv-acts">
-        {canText && <button className="inv-btn main" disabled={busy || !ready} onClick={() => onSave(pick!, "text")}>{t("inv_save_text")}</button>}
-        <button className="inv-btn" disabled={busy || !ready} onClick={() => onSave(pick!, null)}>{t("inv_save_once")}</button>
-        <button className="inv-btn" disabled={busy || !ready} onClick={() => onSave(pick!, "supplier")}>{t("inv_save_supplier")}</button>
+        {canText && <button className="inv-btn main" disabled={busy || !ready} onClick={() => onSave(pick!, "text", "text")}>{many("inv_save_text")}</button>}
+        <button className="inv-btn" disabled={busy || !ready} onClick={() => onSave(pick!, null, "text")}>{many("inv_save_once")}</button>
+        {same > 1 && <button className="inv-btn" disabled={busy || !ready} onClick={() => onSave(pick!, null, null)}>{t("inv_only_this")}</button>}
+        <button className="inv-btn" disabled={busy || !ready} onClick={() => onSave(pick!, "supplier", "text")}>{many("inv_save_supplier")}</button>
         <button className="inv-link" onClick={onClose}>{t("inv_cancel")}</button>
       </div>
     </div>

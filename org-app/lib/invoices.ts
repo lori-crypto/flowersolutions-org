@@ -1,7 +1,8 @@
 // Browser side of the invoice proposals (56928d9c): every read and write goes with the signed-in person's own rights.
-import { supabase } from "./supabaseClient";
+import { supabase, withAuthRetry } from "./supabaseClient";
 import type { Company, Place, Reason, Similar } from "./invoiceEngine";
 import type { Booked } from "./invoiceTrial";
+import { decideEach, type Saved } from "./invoiceDecide";
 
 export type Decision = { id: number; line_id: string; product_id: string; product_name: string | null; account: string };
 export type ProposalRow = {
@@ -79,12 +80,22 @@ export async function findProducts(company: Company, text: string): Promise<Prod
 }
 
 export type Pick = { product_id: string; name: string | null; account: string };
-export async function decide(line: LineRow, proposalId: number | null, p: Pick, rule: "text" | "supplier" | null) {
+async function decide(line: LineRow, proposalId: number | null, p: Pick, rule: "text" | "supplier" | null) {
   const { error } = await supabase.rpc("inv_decide", {
     p_line: line.id, p_proposal: proposalId, p_product_id: p.product_id, p_product_name: p.name, p_account: p.account,
     p_vat_treatment: line.vat_treatment, p_rule: rule,
   });
   if (error) throw new Error(error.message);
+}
+// The same decision on every given line, the pressed one last (lib/invoiceDecide.ts); the rule is made once.
+export function decideLines(lines: LineRow[], data: TrialData, p: Pick, rule: "text" | "supplier" | null, again?: string): Promise<Saved> {
+  return decideEach(lines,
+    ids => withAuthRetry(async () => {
+      const { data: rows, error } = await supabase.from("inv_decisions").select("line_id").in("line_id", ids);
+      if (error) throw new Error(error.message);
+      return rows.map(r => r.line_id as string);
+    }),
+    (l, last) => withAuthRetry(() => decide(l, data.proposals.get(l.id)?.id ?? null, p, last ? rule : null)), again);
 }
 /** "This is goods": from now on what this supplier sends is goods, except a wording that was booked elsewhere. */
 export async function markGoods(inv: InvoiceRow) {

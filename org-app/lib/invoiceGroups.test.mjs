@@ -1,7 +1,7 @@
 // Invented data. Run: node --test lib/invoiceGroups.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupOf, lineKind, isMissed, differs, waiting } from "./invoiceGroups.ts";
+import { groupOf, lineKind, isMissed, differs, waiting, sameAs } from "./invoiceGroups.ts";
 
 const ROUNDING = "DIFERENTE CALCUL ZECIMALE IMPORT EFACTURA 0.01";
 const real = (account, product_id = "P1") => ({ product_id, product_name: "X", account });
@@ -93,4 +93,23 @@ test("waiting: questions and unapproved green lines, never goods, rounding, deci
   assert.equal(n("new", null), 1, "no proposal at all");
   assert.equal(n("green", done(green("628.01"))), 0);
   for (const s of ["decided", "webshop_goods", "already_in", "rejected"]) assert.equal(n(s, line("628.01")), 0, s);
+});
+
+test("sameAs: the same wording, VAT and proposal; never empty texts, decided lines or goods", () => {
+  const tip = line("628.01"), rows = [
+    [tip, "CHIRIE"], [tip, "CHIRIE"], [green("628.01"), "CHIRIE"], [line("611.02"), "CHIRIE"], [line("628.01", null, { product_id: "P2" }), "CHIRIE"],
+    [null, "CHIRIE"], [tip, "CHIRIE", "reverse"], [tip, "TRANSPORT"], [tip, "CHIRIE", "normal", true], [sure("371.01"), "CHIRIE"], [tip, ""], [tip, ""], [tip, " "], [tip, " "],
+  ];
+  const data = { proposals: new Map(), decisions: new Map() };
+  const lines = rows.map(([p, text_norm, vat_treatment = "normal", decided], k) => {
+    if (p) data.proposals.set(String(k), p);
+    if (decided) data.decisions.set(String(k), { product_id: "P1", account: "628.01" });
+    return { id: String(k), text: text_norm, text_norm, vat_treatment };
+  });
+  const same = (k, by) => sameAs(lines[k], lines, data, by).map(l => +l.id);
+  assert.deepEqual(same(0, "offer"), [1, 2]);
+  assert.deepEqual(same(0, "text"), [1, 2, 3, 4, 5]);
+  assert.deepEqual([same(3, "offer"), same(4, "offer"), same(6, "text"), same(7, "text")], [[], [], [], []]);
+  assert.deepEqual([same(5, "offer"), same(5, "text")], [[], [0, 1, 2, 3, 4]], "no proposal: nothing to say yes to, but one choice serves all");
+  for (const k of [8, 9, 10, 11, 12, 13]) assert.deepEqual([same(k, "offer"), same(k, "text")], [[], []], "line " + k);
 });

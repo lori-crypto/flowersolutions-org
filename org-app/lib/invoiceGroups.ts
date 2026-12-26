@@ -49,3 +49,15 @@ export function differs(l: Line, data: Stored): boolean {
   if (isGoods(shown.account) && isGoods(booked.account)) return false;
   return shown.account !== booked.account || shown.product_id !== booked.product_id;
 }
+
+// The other lines of the invoice that wait for the same answer as this one: the same wording and VAT treatment, and with
+// "offer" the same proposal too. A line without a text stands alone, and so does one that waits for nothing.
+export function sameAs(l: LineRow, lines: LineRow[], data: Stored, by: "text" | "offer"): LineRow[] {
+  const waits = (x: LineRow) => ["question", "green"].includes(lineKind(x, data)), p = data.proposals.get(l.id);
+  if (!l.text_norm.trim() || !waits(l)) return [];
+  return lines.filter(x => {
+    const q = data.proposals.get(x.id);
+    return x.id !== l.id && x.text_norm === l.text_norm && x.vat_treatment === l.vat_treatment && waits(x)
+      && (by === "text" || (!!p?.product_id && p.product_id === q?.product_id && p.account === q.account));
+  });
+}
